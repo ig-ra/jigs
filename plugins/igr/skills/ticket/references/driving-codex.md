@@ -27,6 +27,9 @@ If it cannot be done as stated, STOP and tell me — that is the finding, not so
    evidence, never a mechanism. Familiarity with the problem is not a reason
    to switch to instructions; it is when I am most likely to. The test: *if my message names what to
    change rather than what must be true, I am directing.*
+
+   **This includes recorded decisions.** Write the human's answer as the property, not the mechanism
+   I proposed while explaining it: a mechanism inside a recorded answer reaches codex as a requirement.
 2. **Verify before implement, always.** One round trip, never wasted. It catches *my* wrong premises
    before they become its code.
 3. **Give evidence, not conclusions.** The asymmetry is consistent: instructions get compliance
