@@ -74,9 +74,16 @@ def close_setup(path):
     def git(*cmd, **kwargs):
         return {"status": "", "rev-parse": "head" if cmd[1] == "HEAD" else "origin",
                 "ls-remote": "origin\trefs/heads/main", "merge-base": ""}[cmd[0]]
-    with patch.dict(os.environ, {"HERDR_ENV": "1"}), \
+    with patch.dict(os.environ, {"HERDR_ENV": "1", "HERDR_SOCKET_PATH": "/synthetic/herdr.sock"}), \
             patch.object(ctx, "git", side_effect=git) as git_api, patch.object(tk, "gh", return_value=prs) as api, \
-            patch.object(tk, "herdr", return_value={"panes": []}) as panes:
+            patch.object(tk.comm, "_herdr", return_value={"panes": []}) as panes:
+        def platform(command, *args, **kwargs):
+            if command == ["agent", "list"]:
+                return {"agents": []}
+            if command == ["pane", "current", "--current"]:
+                return {"pane": {"pane_id": "w1:p1", "terminal_id": "term-own"}}
+            return panes.return_value
+        panes.side_effect = platform
         yield ctx, info, prs, git, git_api, api, panes
 
 
@@ -392,12 +399,22 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(state["ticketUrl"], "https://example/new-ticket")
 
     def test_prep_uses_worktree_igr_from_root_or_tree(self):
-        with ticket_setup() as (root, tree), patch.dict(os.environ, {"HERDR_ENV": "0"}):
+        with ticket_setup() as (root, tree):
             (root / "igr").mkdir()
-            for cwd in (root, tree):
-                info = tk.prep(tk.Context(cwd), args(key="tEaM-7", owner=None))
-                self.assertEqual(info["worktree"], str(tree))
-                self.assertEqual(info["local"], str(tree / "igr"))
+            worker = {"name": "codex-7", "address": "opaque-worker", "kind": "codex",
+                      "status": "idle", "session": "worker-session"}
+            lead = {"name": "team-7", "address": "opaque-lead", "kind": "claude",
+                    "status": "working", "session": "lead-session"}
+            peers = [{**worker, "cwd": str(tree), "current": False},
+                     {**lead, "cwd": str(root), "current": True},
+                     {"name": "team-7", "address": "opaque-shell", "kind": None,
+                      "status": "unknown", "session": None, "cwd": str(tree), "current": False}]
+            with patch.object(tk.comm, "list_peers", return_value=peers):
+                for cwd in (root, tree):
+                    info = tk.prep(tk.Context(cwd), args(key="tEaM-7", owner=None))
+                    self.assertEqual(info["worktree"], str(tree))
+                    self.assertEqual(info["local"], str(tree / "igr"))
+                    self.assertEqual(info["panes"], [worker, lead])
 
     def test_dispatch_and_late_report_close_same_estimate(self):
         with ticket_setup() as (root, tree), patch.dict(os.environ, {
@@ -512,10 +529,11 @@ class LifecycleTests(unittest.TestCase):
     def test_close_proof_checks_head_merge_dirty_stale_and_unpushed(self):
         with tempfile.TemporaryDirectory() as folder, close_setup(Path(folder)) as setup:
             ctx, info, prs, git, git_api, api, panes = setup
-            proof = tk.close_proof(ctx, info)
+            with patch.object(tk.comm, "list_peers", wraps=tk.comm.list_peers) as inventory:
+                proof = tk.close_proof(ctx, info)
             self.assertEqual(proof["merge_commit"], "merge")
             git_api.assert_any_call("merge-base", "--is-ancestor", "merge", "origin")
-            panes.assert_called_once_with(["pane", "list"])
+            inventory.assert_called_once_with()
             lookups = [call.args[0] for call in api.call_args_list]
             self.assertEqual([("--head" in c, "--search" in c) for c in lookups], [(True, False), (False, True)])
             with patch.object(ctx, "git", return_value="dirty"), self.assertRaisesRegex(tk.TkError, "dirty"):
@@ -545,8 +563,8 @@ class LifecycleTests(unittest.TestCase):
     def test_close_allows_callers_own_pane_but_not_as_codex(self):
         with tempfile.TemporaryDirectory() as folder, close_setup(Path(folder).resolve()) as setup:
             ctx, info, _, _, _, _, panes = setup
-            own = {"agent": "claude", "agent_status": "working", "cwd": folder, "pane_id": "w1:p1"}
-            other = {"cwd": folder, "pane_id": "w1:p3"}
+            own = {"agent": "claude", "agent_status": "working", "cwd": folder, "pane_id": "w1:p1", "terminal_id": "term-own"}
+            other = {"cwd": folder, "pane_id": "w1:p3", "terminal_id": "term-shell"}
             with patch.dict(os.environ, {"HERDR_PANE_ID": "w1:p1"}):
                 panes.return_value = {"panes": [own]}
                 self.assertIsNone(tk.close_proof(ctx, info)["pane"])
@@ -555,7 +573,7 @@ class LifecycleTests(unittest.TestCase):
                     tk.close_proof(ctx, info)
                 panes.return_value = {"panes": [{**own, "agent": "codex", "agent_status": "idle"}]}
                 proof = tk.close_proof(ctx, info)
-                self.assertEqual(proof["pane"], "w1:p1")
+                self.assertEqual(proof["pane"], tk.comm._address("/synthetic/herdr.sock", "term-own"))
                 with patch.object(tk, "prep", return_value=info), patch.object(tk, "close_proof", return_value=proof), \
                         self.assertRaisesRegex(tk.TkError, "own pane"):
                     tk.close(ctx, args(key="TEAM-7", owner=None, mode="apply"))
@@ -566,13 +584,14 @@ class LifecycleTests(unittest.TestCase):
             ctx, info, _, _, _, _, panes = setup
             for cwd in (Path(folder), Path(folder) / "src"):
                 with self.subTest(cwd=cwd):
-                    agent = {"agent": "codex", "agent_status": "working", "cwd": str(cwd), "pane_id": "w1:p2"}
+                    agent = {"agent": "codex", "agent_status": "working", "cwd": str(cwd), "pane_id": "w1:p2", "terminal_id": "term-worker"}
                     panes.return_value = {"panes": [agent]}
                     with self.assertRaisesRegex(tk.TkError, "not idle"):
                         tk.close_proof(ctx, info)
                     agent["agent_status"] = "idle"
-                    self.assertEqual(tk.close_proof(ctx, info)["pane"], "w1:p2")
-                    panes.return_value = {"panes": [{"cwd": str(cwd), "pane_id": "w1:p3"}]}
+                    self.assertEqual(tk.close_proof(ctx, info)["pane"],
+                                     tk.comm._address("/synthetic/herdr.sock", "term-worker"))
+                    panes.return_value = {"panes": [{"cwd": str(cwd), "pane_id": "w1:p3", "terminal_id": "term-shell"}]}
                     with self.assertRaisesRegex(tk.TkError, "other panes"):
                         tk.close_proof(ctx, info)
 
