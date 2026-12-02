@@ -116,13 +116,24 @@ class CommunicationTests(unittest.TestCase):
             def respond(command, scope, **kwargs):
                 self.assertEqual(scope, SCOPE)
                 if command[:2] == ["pane", "list"]:
-                    return {"panes": [agent]}
-                return {"agent": agent}
+                    return {"panes": [dict(agent)]}
+                self.assertEqual(command[2], agent["pane_id"])
+                return {"agent": dict(agent)}
+            receipt_lock = comm.locked
+            @contextmanager
+            def restart_before_lock(path):
+                agent["agent_session"] = {"value": "replacement-session"}
+                with receipt_lock(path):
+                    yield
             with patch.object(comm, "_herdr", side_effect=respond) as api, \
                     patch.object(comm, "temp_root", return_value=root), \
                     patch.dict(os.environ, {"HERDR_SOCKET_PATH": "/wrong/server.sock"}), \
                     patch("sys.stdout", new_callable=io.StringIO) as out:
                 self.assertEqual(comm.main(["notify", "--to", TARGET, "ready", str(file)]), 0)
+                self.assertEqual(comm.notify(TARGET, str(file))["result"], "ALREADY_SENT")
+                # Restart while waiting: the old session's receipt must not suppress this one.
+                with patch.object(comm, "locked", restart_before_lock):
+                    self.assertEqual(comm.notify(TARGET, str(file))["result"], "SENT")
                 self.assertEqual(comm.notify(TARGET, str(file))["result"], "ALREADY_SENT")
                 # A moved terminal resolves to its new pane; the explicit scope stays fixed.
                 agent["pane_id"] = "w2:p9"
@@ -132,6 +143,7 @@ class CommunicationTests(unittest.TestCase):
                 self.assertEqual(json.loads(out.getvalue())["result"], "SENT")
             prompts = [call.args[0] for call in api.call_args_list if call.args[0][:2] == ["agent", "prompt"]]
             self.assertEqual(prompts, [["agent", "prompt", "w1:p2", f"{file.resolve()} ready"],
+                                      ["agent", "prompt", "w1:p2", f"{file.resolve()} ready"],
                                       ["agent", "prompt", "w2:p9", f"evidence C44-1 in {file.resolve()}"],
                                       ["agent", "prompt", "w2:p9", f"evidence C44-2 in {file.resolve()}"]])
 

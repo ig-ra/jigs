@@ -227,15 +227,15 @@ def atomic_json(path: Path, value: Any) -> None:
 def notify(to: str, file: str, claim: str | None = None) -> JSON:
     path = Path(file).resolve()
     body = file_body(str(path))
-    scope, pane = _resolve(to)
-    agent = _herdr(["agent", "get", pane["pane_id"]], scope)["agent"]
-    if agent.get("agent") != "claude":
-        raise CommError("notify recipient is not Claude", 1)
     message = f"evidence {claim} in {path}" if claim is not None else f"{path} ready"
-    identity = [scope, agent["pane_id"], agent.get("agent_session")]
-    digest = hashlib.sha256(json.dumps([str(path), body, identity, message]).encode()).hexdigest()
     receipts = temp_root() / "ping-receipts.json"
     with locked(receipts.with_suffix(".lock")):
+        scope, pane = _resolve(to)
+        agent = _herdr(["agent", "get", pane["pane_id"]], scope)["agent"]
+        if agent.get("agent") != "claude":
+            raise CommError("notify recipient is not Claude", 1)
+        identity = [scope, agent["pane_id"], agent.get("agent_session")]
+        digest = hashlib.sha256(json.dumps([str(path), body, identity, message]).encode()).hexdigest()
         saved = json.loads(receipts.read_text()) if receipts.exists() else {}
         if digest in saved:
             return {"result": "ALREADY_SENT", "file": str(path)}
