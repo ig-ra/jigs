@@ -53,11 +53,11 @@ def estimate_engine():
     return module
 
 
-class TkError(Exception):
-    def __init__(self, message: str, code: int = 3, source_code: str | None = None):
-        super().__init__(message)
-        self.code = code
-        self.source_code = source_code
+COMM = Path(__file__).resolve().parents[2] / "communication" / "scripts" / "comm.py"
+_comm_spec = importlib.util.spec_from_file_location("comm", COMM)
+comm = importlib.util.module_from_spec(_comm_spec)
+_comm_spec.loader.exec_module(comm)
+TkError = comm.CommError
 
 
 def brief(text: str, limit: int = 300) -> str:
@@ -105,13 +105,6 @@ def graphql(query: str, variables: JSON, cwd: Path) -> JSON:
     if not result.get("data"):
         raise TkError("GraphQL returned no data")
     return result["data"]
-
-
-def herdr(args: list[str], timeout: float = 45) -> JSON:
-    if os.environ.get("HERDR_ENV") != "1":
-        raise TkError("not running inside Herdr")
-    result = decode(run(["herdr"] + args, timeout=timeout))
-    return result["result"]
 
 
 @dataclass
@@ -468,12 +461,8 @@ def atomic_json(path: Path, value: Any) -> None:
             os.unlink(name)
 
 
-def agents() -> list[JSON]:
-    return herdr(["agent", "list"])["agents"]
-
-
 def agent_cwd(agent: JSON) -> Path:
-    return Path(agent.get("foreground_cwd") or agent.get("cwd") or "/").resolve()
+    return Path(agent["cwd"]).resolve()
 
 
 def in_tree(pane: JSON, root: Path) -> bool:
@@ -539,15 +528,13 @@ def prep(ctx: Context, a: argparse.Namespace) -> JSON:
     matching = [t for t in all_trees if Path(t["worktree"]).name.lower() == key.lower()]
     tree = next((t for t in matching if Path(t["worktree"]).resolve() == path.resolve()), None)
     local = path / "igr"
-    panes = []
-    if os.environ.get("HERDR_ENV") == "1":
-        panes = [p for p in agents() if p.get("name") == key.lower() or
-                 any(in_tree(p, Path(t["worktree"]).resolve()) for t in matching)]
+    panes = [p for p in comm.list_peers() if p.get("name") == key.lower() or
+             any(in_tree(p, Path(t["worktree"]).resolve()) for t in matching)]
     return {"key": key, "repo_root": str(root), "remote": remote, "default_branch": base.removeprefix("origin/"),
             "worktree": str(path), "exists": path.exists(),
             "branch": (tree or {}).get("branch", "").removeprefix("refs/heads/") or None,
             "local": str(local), "leftover_worktrees": matching,
-            "panes": [{k: p.get(k) for k in ("name", "pane_id", "agent", "agent_status")} for p in panes]}
+            "panes": [{k: p.get(k) for k in ("name", "address", "kind", "status", "session")} for p in panes]}
 
 
 def go(ctx: Context, a: argparse.Namespace) -> int:
@@ -586,8 +573,8 @@ def go(ctx: Context, a: argparse.Namespace) -> int:
         if "/igr/" not in content.splitlines():
             with exclude.open("a") as f:
                 f.write("\n/igr/\n")
-    if os.environ.get("HERDR_ENV") == "1":
-        herdr(["tab", "rename", os.environ["HERDR_TAB_ID"], a.key.rsplit("-", 1)[1]])
+    if comm.available():
+        comm.label(a.key.rsplit("-", 1)[1])
     os.chdir(path)
     model = ["--model", a.model] if a.model else []
     os.execvp("claude", ["claude", *model, f"/igr:ticket {action} {a.key}"])
@@ -632,27 +619,27 @@ def close_proof(ctx: Context, info: JSON) -> JSON:
         ctx.git("merge-base", "--is-ancestor", commit, local)
     except TkError as e:
         raise TkError("merge commit not reachable on origin default branch", 1) from e
-    inside = ([p for p in herdr(["pane", "list"])["panes"] if in_tree(p, path)]
-              if os.environ.get("HERDR_ENV") == "1" else [])
+    inside = [p for p in comm.list_peers() if in_tree(p, path)]
     # The ticket's own session may close it; apply refuses if that pane is codex.
-    inside = [p for p in inside if p.get("agent") == "codex" or p.get("pane_id") != os.environ.get("HERDR_PANE_ID")]
-    panes = [p for p in inside if p.get("agent") == "codex"]
-    if len(panes) > 1 or any(p["agent_status"] not in {"idle", "done"} for p in panes):
+    inside = [p for p in inside if p["kind"] == "codex" or not p["current"]]
+    panes = [p for p in inside if p["kind"] == "codex"]
+    if len(panes) > 1 or any(p["status"] not in {"idle", "done"} for p in panes):
         raise TkError("Codex pane is ambiguous or not idle/done", 1)
     if any(p not in panes for p in inside):
         raise TkError("other panes still use this worktree", 1)
     return {"head": head, "merge_commit": commit,
-            "pane": panes[0]["pane_id"] if panes else None, "branch": branch, "worktree": str(path)}
+            "pane": panes[0]["address"] if panes else None,
+            "current": bool(panes and panes[0]["current"]), "branch": branch, "worktree": str(path)}
 
 
 def close(ctx: Context, a: argparse.Namespace) -> int:
     info = prep(ctx, a)
     proof = close_proof(ctx, info)
     if a.mode == "apply":
-        if proof["pane"] and proof["pane"] == os.environ.get("HERDR_PANE_ID"):
+        if proof["pane"] and proof["current"]:
             raise TkError("refusing caller's own pane", 1)
         if proof["pane"]:
-            herdr(["pane", "close", proof["pane"]])
+            comm.close(proof["pane"])
         ctx.git("worktree", "remove", proof["worktree"], cwd=Path(info["repo_root"]))
         # Squash merges aren't ancestors of main: -D only after exact-head/merge proof.
         ctx.git("branch", "-D", "--", proof["branch"], cwd=Path(info["repo_root"]))
