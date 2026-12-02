@@ -40,6 +40,62 @@ def clock():
 
 
 class CommunicationTests(unittest.TestCase):
+    def test_blocked_startup_returns_address_and_inspects_visible_dialog(self):
+        with tempfile.TemporaryDirectory() as folder:
+            caller = {"pane_id": "w1:p1", "terminal_id": "term-self"}
+            worker = {**PANE, "agent": "codex", "agent_status": "blocked",
+                      "agent_session": {"value": "worker-session"}}
+            panes = [caller]
+            history = ""
+            dialog = "Update available: 1. Update now 2. Skip 3. Skip until next version"
+            def respond(command, *args, **kwargs):
+                if command[:2] == ["pane", "current"]:
+                    return {"pane": caller}
+                if command[:2] == ["pane", "list"]:
+                    return {"panes": panes}
+                if command[:2] == ["pane", "layout"]:
+                    return {"layout": {"panes": [{**caller, "rect": {"width": 200, "height": 60}}]}}
+                if command[:2] == ["pane", "split"]:
+                    panes.append(worker)
+                    return {"pane": worker}
+                if command[:2] == ["agent", "start"]:
+                    raise comm.CommError("herdr: agent_not_ready: startup blocked", source_code="agent_not_ready")
+                if command[:2] == ["pane", "read"]:
+                    return dialog if command[command.index("--source") + 1] == "visible" else history
+                self.fail(f"unexpected startup recovery command: {command}")
+            with patch.object(comm, "_scope", return_value=SCOPE), \
+                    patch.object(comm, "_herdr", side_effect=respond), \
+                    patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(comm.main(["spawn", "--cwd", folder, "--name", "codex-9945"]), 1)
+                result = json.loads(out.getvalue())
+                self.assertEqual((result["result"], result["address"], result["status"]),
+                                 ("STOPPED", TARGET, "blocked"))
+                self.assertIn("agent_not_ready", result["reason"])
+                self.assertEqual(len(panes), 2)
+                self.assertEqual(comm.inspect(result["address"])["screen"], dialog)
+                worker["agent_status"] = "idle"
+                self.assertEqual(comm.inspect(result["address"])["screen"], dialog)
+                history = "Context 74% left"
+                self.assertEqual(comm.inspect(result["address"])["context"], 74)
+
+    def test_inventory_keeps_latest_pane_state_and_normalizes_sessions(self):
+        own = {"pane_id": "w1:p1", "terminal_id": "term-self", "agent_session": None}
+        old = {**PANE, "name": "codex-44", "agent": "claude", "agent_status": "idle",
+               "cwd": "/old", "foreground_cwd": "/old/src", "agent_session": {"value": "old-session"}}
+        latest = {**PANE, "agent": "codex", "agent_status": "working", "cwd": "/new",
+                  "foreground_cwd": "/new/src", "agent_session": {"value": "new-session"}}
+        def respond(command, *args, **kwargs):
+            return {"pane": own} if command[:2] == ["pane", "current"] else (
+                {"agents": [old]} if command[:2] == ["agent", "list"] else {"panes": [latest, own]})
+        with patch.dict(os.environ, {"HERDR_ENV": "1"}), \
+                patch.object(comm, "_scope", return_value=SCOPE), patch.object(comm, "_herdr", side_effect=respond):
+            worker, caller = comm.list_peers()
+        self.assertEqual(worker, {"address": TARGET, "name": "codex-44", "kind": "codex",
+                                  "status": "working", "session": "new-session", "cwd": "/new/src",
+                                  "current": False})
+        self.assertIsNone(caller["session"])
+        self.assertTrue(caller["current"])
+
     def test_structured_error_code_and_local_timeout_are_distinct(self):
         response = Mock(returncode=1, stderr=json.dumps({"error": {"code": "agent_blocked", "message": "timeout-agent blocked"}}), stdout="")
         with patch.object(comm.subprocess, "run", return_value=response):
@@ -128,9 +184,17 @@ class CommunicationTests(unittest.TestCase):
                 if fake.now >= 48:
                     answer.write_text("fresh answer")
                 return {"agent": {"agent_status": state}}
+            read_fingerprint = comm.fingerprint
+            reads = []
+            def fingerprint(path):
+                reads.append(fake.now)
+                return read_fingerprint(path)
             with patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
-                    patch.object(comm, "_herdr", side_effect=respond), clock() as fake:
+                    patch.object(comm, "_herdr", side_effect=respond), clock() as fake, \
+                    patch.object(comm, "fingerprint", side_effect=fingerprint):
                 self.assertEqual(comm.send(TARGET, str(source), str(answer), 60, 2)["result"], "READY")
+            self.assertNotIn(20, reads)  # Working: no answer read.
+            self.assertNotIn(22, reads)  # Only the first settled observation after working.
 
     def test_send_never_matches_timeout_word_in_a_blocked_agent_name(self):
         with tempfile.TemporaryDirectory() as folder:

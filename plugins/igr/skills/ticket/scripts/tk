@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import fcntl
 import importlib.machinery
 import importlib.util
 import statistics
@@ -23,12 +22,10 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from urllib.parse import quote
 
 JSON = dict[str, Any]
@@ -58,11 +55,11 @@ _comm_spec = importlib.util.spec_from_file_location("comm", COMM)
 comm = importlib.util.module_from_spec(_comm_spec)
 _comm_spec.loader.exec_module(comm)
 TkError = comm.CommError
-
-
-def brief(text: str, limit: int = 300) -> str:
-    clean = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text).split())
-    return clean[:limit] + ("…" if len(clean) > limit else "")
+brief = comm.brief
+file_body = comm.file_body
+locked = comm.locked
+atomic_json = comm.atomic_json
+positive = comm.positive
 
 
 def run(argv: list[str], cwd: Path | None = None, data: str | None = None,
@@ -424,13 +421,6 @@ def failures(ctx: Context, a: argparse.Namespace) -> int:
     return 1 if failed else verdict(summary(p))
 
 
-def file_body(path: str) -> str:
-    body = Path(path).read_text()
-    if not body.strip():
-        raise TkError(f"empty file: {path}", 2)
-    return body
-
-
 def slot(path: Path) -> tuple[str, str] | None:
     parts = path.resolve().parts
     for i, part in enumerate(parts):
@@ -439,34 +429,8 @@ def slot(path: Path) -> tuple[str, str] | None:
     return None
 
 
-@contextmanager
-def locked(path: Path) -> Iterator[None]:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
-
-
-def atomic_json(path: Path, value: Any) -> None:
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".tk-")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(value, f, indent=2)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
-
-
-def agent_cwd(agent: JSON) -> Path:
-    return Path(agent["cwd"]).resolve()
-
-
 def in_tree(pane: JSON, root: Path) -> bool:
-    return agent_cwd(pane).is_relative_to(root)
+    return Path(pane["cwd"]).resolve().is_relative_to(root)
 
 
 def ticket_key(value: str) -> str:
@@ -528,8 +492,9 @@ def prep(ctx: Context, a: argparse.Namespace) -> JSON:
     matching = [t for t in all_trees if Path(t["worktree"]).name.lower() == key.lower()]
     tree = next((t for t in matching if Path(t["worktree"]).resolve() == path.resolve()), None)
     local = path / "igr"
-    panes = [p for p in comm.list_peers() if p.get("name") == key.lower() or
-             any(in_tree(p, Path(t["worktree"]).resolve()) for t in matching)]
+    panes = [p for p in comm.list_peers() if p["kind"] and
+             (p.get("name") == key.lower() or
+              any(in_tree(p, Path(t["worktree"]).resolve()) for t in matching))]
     return {"key": key, "repo_root": str(root), "remote": remote, "default_branch": base.removeprefix("origin/"),
             "worktree": str(path), "exists": path.exists(),
             "branch": (tree or {}).get("branch", "").removeprefix("refs/heads/") or None,
@@ -852,13 +817,6 @@ def numbers(ctx: Context, a: argparse.Namespace) -> int:
             + comparison({k: str(v) for k, v in row.items()}, history))
     output(row, line, a.json)
     return 0
-
-
-def positive(value: str) -> float:
-    number = float(value)
-    if not 0 < number < float("inf"):
-        raise argparse.ArgumentTypeError("must be positive and finite")
-    return number
 
 
 def state(ctx: Context, a: argparse.Namespace) -> int:

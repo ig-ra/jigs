@@ -399,12 +399,22 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(state["ticketUrl"], "https://example/new-ticket")
 
     def test_prep_uses_worktree_igr_from_root_or_tree(self):
-        with ticket_setup() as (root, tree), patch.dict(os.environ, {"HERDR_ENV": "0"}):
+        with ticket_setup() as (root, tree):
             (root / "igr").mkdir()
-            for cwd in (root, tree):
-                info = tk.prep(tk.Context(cwd), args(key="tEaM-7", owner=None))
-                self.assertEqual(info["worktree"], str(tree))
-                self.assertEqual(info["local"], str(tree / "igr"))
+            worker = {"name": "codex-7", "address": "opaque-worker", "kind": "codex",
+                      "status": "idle", "session": "worker-session"}
+            lead = {"name": "team-7", "address": "opaque-lead", "kind": "claude",
+                    "status": "working", "session": "lead-session"}
+            peers = [{**worker, "cwd": str(tree), "current": False},
+                     {**lead, "cwd": str(root), "current": True},
+                     {"name": "team-7", "address": "opaque-shell", "kind": None,
+                      "status": "unknown", "session": None, "cwd": str(tree), "current": False}]
+            with patch.object(tk.comm, "list_peers", return_value=peers):
+                for cwd in (root, tree):
+                    info = tk.prep(tk.Context(cwd), args(key="tEaM-7", owner=None))
+                    self.assertEqual(info["worktree"], str(tree))
+                    self.assertEqual(info["local"], str(tree / "igr"))
+                    self.assertEqual(info["panes"], [worker, lead])
 
     def test_dispatch_and_late_report_close_same_estimate(self):
         with ticket_setup() as (root, tree), patch.dict(os.environ, {

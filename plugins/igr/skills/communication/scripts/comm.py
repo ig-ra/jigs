@@ -96,7 +96,7 @@ def _resolve(address: str) -> tuple[str, JSON]:
 def _record(pane: JSON, scope: str) -> JSON:
     return {"address": _address(scope, pane["terminal_id"]), "name": pane.get("name"),
             "kind": pane.get("agent"), "status": pane.get("agent_status") or "unknown",
-            "session": pane.get("agent_session"),
+            "session": (pane.get("agent_session") or {}).get("value"),
             "cwd": pane.get("foreground_cwd") or pane.get("cwd") or "/"}
 
 
@@ -112,7 +112,7 @@ def list_peers() -> list[JSON]:
     scope = _scope()
     own = self_address()
     agents = {a["terminal_id"]: a for a in _herdr(["agent", "list"], scope)["agents"]}
-    return [{**_record({**p, **agents.get(p["terminal_id"], {})}, scope),
+    return [{**_record({**p, "name": agents.get(p["terminal_id"], {}).get("name")}, scope),
              "current": _address(scope, p["terminal_id"]) == own}
             for p in _herdr(["pane", "list"], scope)["panes"]]
 
@@ -133,7 +133,13 @@ def spawn(cwd: Path, name: str) -> JSON:
     direction = "right" if rect["width"] >= 2 * rect["height"] else "down"
     pane = _herdr(["pane", "split", "--pane", caller["pane_id"], "--direction", direction,
                    "--cwd", str(cwd), "--no-focus"], scope)["pane"]
-    agent = _herdr(["agent", "start", name, "--kind", "codex", "--pane", pane["pane_id"]], scope)["agent"]
+    try:
+        agent = _herdr(["agent", "start", name, "--kind", "codex", "--pane", pane["pane_id"]], scope)["agent"]
+    except CommError as e:
+        if e.source_code != "agent_not_ready":
+            raise
+        _, pane = _resolve(_address(scope, pane["terminal_id"]))
+        return {"result": "STOPPED", "reason": str(e), **_record(pane, scope)}
     return {"result": "SPAWNED", **_record({**pane, **agent}, scope)}
 
 
@@ -145,8 +151,12 @@ def close(to: str) -> JSON:
 
 def inspect(to: str, lines: int = 80) -> JSON:
     scope, pane = _resolve(to)
-    screen = _herdr(["pane", "read", pane["pane_id"], "--source", "recent-unwrapped",
+    source = "visible" if pane.get("agent_status") == "blocked" else "recent-unwrapped"
+    screen = _herdr(["pane", "read", pane["pane_id"], "--source", source,
                      "--lines", str(lines)], scope, text=True)
+    if not screen and source != "visible":
+        screen = _herdr(["pane", "read", pane["pane_id"], "--source", "visible",
+                         "--lines", str(lines)], scope, text=True)
     contexts = re.findall(r"Context ([0-9]+)% left", screen)
     return {**_record(pane, scope), "screen": screen,
             "context": int(contexts[-1]) if contexts else None}
@@ -268,13 +278,13 @@ def send(to: str, brief: str, answer: str, timeout: float = 1800, interval: floa
         except CommError as e:
             return {"result": "STOPPED", "reason": str(e)}
         state = agent["agent_status"]
-        fresh = fingerprint(answer)
         if state == "blocked":
             return {"result": "STOPPED", "reason": "blocked"}
         now = time.monotonic()
         stopped = stopped + 1 if state in {"idle", "done"} else 0
         idle_since = (idle_since if idle_since is not None else now) if stopped else None
         if stopped >= 2:
+            fresh = fingerprint(answer)
             ready = fresh is not None and fresh != before and fresh[1] > 0
             if ready:
                 return {"result": "READY", "file": str(answer)}

@@ -12,8 +12,7 @@ rule proof below must pass before PR 2 activates the new callback instructions.
 ## Entry and addresses
 
 Invoke `python3 /absolute/plugin/skills/communication/scripts/comm.py ACTION ...`.
-For the installed checkout the script is
-`/Users/igorr/my/dev-tools/jigs/plugins/igr/skills/communication/scripts/comm.py`.
+Use the installed canonical checkout; the authorization gate below pins its exact path.
 The Python module returns values without printing; the CLI emits JSON on stdout,
 errors/native failure details on stderr. Exits: 0 success/observation, 1
 stopped/refused, 2 usage, 3 setup/backend, 124 timeout.
@@ -43,9 +42,11 @@ A missing terminal is an error requiring session reconciliation, not a respawn.
 
 `list` returns no peers outside Herdr, preserving optional tk pane checks; that
 is capability absence, not another backend. Inside Herdr, unreadable caller
-identity or inventory is an error; reconcile the saved session. Shell peers have no agent kind;
-unknown activity remains unknown. `inspect` uses recent unwrapped screen text;
-short UI snapshots do not replace long answers in files.
+identity or inventory is an error; reconcile the saved session. Shell peers have no
+agent kind; session is the explicit agent-session ID or null when unavailable.
+Unknown activity remains unknown. `inspect` reads visible text when blocked or
+when recent unwrapped history is empty; normal footer/context reads are retained.
+Short UI snapshots do not replace long answers in files.
 
 ## Spawn, startup and dialogs
 
@@ -55,7 +56,10 @@ panes split down. Returned native IDs are read from JSON internally. The worker
 presentation name is `codex-<N>`, beginning with a lowercase letter; the returned
 address, not that name, routes later calls. `label` does not establish identity.
 
-Inspect before the first dispatch: a fresh-worktree trust modal can report idle.
+A blocked startup returns STOPPED (exit 1), its worker address and the native
+reason. Continue with that same worker: inspect, answer an authorized dialog,
+then wait and inspect again; do not spawn another worker. Inspect before the
+first dispatch: a fresh-worktree trust modal can report idle.
 A stopped/blocked result grants no trust or approval. For an authorized dialog,
 use `answer`, then observation-only `wait` in the background and inspect again.
 It sends text and Enter deliberately through the pane. Ordinary prompts refused
@@ -114,8 +118,8 @@ idle can false-fire. Do not wait on the answer file alone: it misses blockage.
 The lead obtains its own address with `self` and supplies it in the active brief:
 
 ```text
-python3 /Users/igorr/my/dev-tools/jigs/plugins/igr/skills/communication/scripts/comm.py notify --to <opaque-lead-address> ready /absolute/worktree/igr/answer.md
-python3 /Users/igorr/my/dev-tools/jigs/plugins/igr/skills/communication/scripts/comm.py notify --to <opaque-lead-address> evidence C44-NEW /absolute/worktree/igr/design-check.md
+python3 /absolute/plugin/skills/communication/scripts/comm.py notify --to <opaque-lead-address> ready /absolute/worktree/igr/answer.md
+python3 /absolute/plugin/skills/communication/scripts/comm.py notify --to <opaque-lead-address> evidence C44-NEW /absolute/worktree/igr/design-check.md
 ```
 
 The worker does not need self to notify. Notifications are file-read hints, not
