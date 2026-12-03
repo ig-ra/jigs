@@ -45,7 +45,7 @@ Ticket status follows the work: `start` moves the ticket to In Progress; the fir
 
 One Linear ticket key, `<TEAM>-<digits>` in any case, for example `ABC-123`, `abc-123` or `Abc-123`. A bare number (`123`) is accepted when the team prefix is known: from the current branch or worktree name, or from an earlier ticket in this session. Normalize:
 - `KEY` = the team prefix in upper case, a hyphen, and the digits, for example `ABC-123`. Use it for Linear and the state's ticket key.
-- `key` = lowercase, for example `abc-123`. Use it for the worktree folder.
+- `key` = lowercase, for example `abc-123`. Use it for the worktree folder and my display name.
 - `N` = the digits only, for example `123`. Use it for the tab label.
 
 If no digits are given, or a bare number comes with no known team prefix, ask for the full key and stop.
@@ -182,7 +182,7 @@ Collect what was deferred, decided for later, or left out of scope. Look at the 
 Only after steps 1-4, from wherever the session is:
 1. Stop this session's background watchers for the ticket (TaskStop). For any in the checkpoint's `Watcher:` line from an earlier session, confirm it is no longer running.
 2. **Final band, before removal:** for a code ticket, run `<skill base directory>/scripts/tk step <KEY> implement done`, then the same for `reviews done` and `checks done --note <merge sha>`.
-3. When comm `list` returns no peers, skip pane control. Otherwise inspect the checkpoint's worker terminal address through comm and reconcile its worktree and assignment with that inventory. It must be idle/done, owned by this session, and have no running command. Otherwise stop and report; never close another session's or a human's pane.
+3. When comm `list` returns no peers, or the checkpoint records no worker (`Codex: none`), skip pane control. Otherwise inspect the checkpoint's worker terminal address through comm and reconcile its worktree and assignment with that inventory. It must be idle/done, owned by this session, and have no running command. Otherwise stop and report; never close another session's or a human's pane.
 4. **Code ticket:** `<skill base directory>/scripts/tk close <KEY> apply`. Require exit 0. It repeats the proof, closes the idle codex pane when the channel is available, removes the worktree without force, and deletes the proven branch. From a `tk go` session this removes the session's own cwd: run it last among shell steps; steps 6-7 need only Linear and the report. On exit 3, inspect what already happened, redo step 1's proof manually, then finish the remaining comm `close` / `git -C <REPO> worktree remove <worktree>` / `git -C <REPO> branch -D <branch>`; never force worktree removal.
 5. **Decide ticket:** `tk close` requires a merged PR, so after step 1's decide proof, comm `close` the verified worker terminal address when the channel is available, `git -C <REPO> worktree remove <worktree>`, then `git -C <REPO> branch -D <branch>`. Stop on any refusal.
 

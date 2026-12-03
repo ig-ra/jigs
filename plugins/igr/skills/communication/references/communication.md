@@ -16,7 +16,7 @@ errors/native failure details on stderr. Exits: 0 success/observation, 1
 stopped/refused, 2 usage, 3 setup/backend, 124 timeout.
 
 An agent runs in a **terminal** (a Herdr pane today). Lead and worker are ticket
-roles, not identifiers. These are the terms the ticket flow uses:
+roles, not identifiers. These are the identifiers comm works with:
 
 | Term | What it is | Set by | Lifetime | Used for | JSON key |
 |---|---|---|---|---|---|
@@ -36,7 +36,7 @@ on its own; the caller decides (the ticket flow asks its human).
 | Action | CLI arguments | Result |
 |---|---|---|
 | self | none | Read-only caller address; works before an agent starts |
-| label | VALUE [--name NAME] [--to ADDRESS] | Tab label unless a human set a non-numeric one, then optional agent display name; defaults to caller |
+| label | VALUE [--name NAME] [--to ADDRESS] | Ticket label, then optional display name (rules in the identifier table); defaults to caller |
 | spawn | --cwd WORKTREE --name codex-N [--placement right\|down] | Visible named Codex worker beside caller; default right; returns address |
 | list | none | Peers including shells, cwd, kind, status, session and addresses |
 | close | --to ADDRESS | Close that terminal; ticket caller first proves ownership/merged-head safety |
@@ -63,7 +63,7 @@ Worktree creation belongs to ticket start, before spawn. Spawn uses the verified
 caller pane, the selected cwd and no-focus. Placement defaults to `right`; use
 `--placement down` when requested. Returned native IDs are read from JSON internally. The worker
 presentation name is `codex-<N>`, beginning with a lowercase letter; the returned
-address, not that name, routes later calls. Label names are display only and never route; if the agent rename is refused, the tab remains labelled and comm reports its normal error.
+address, not that name, routes later calls. A refused rename leaves the tab labelled and returns comm's normal error.
 
 A blocked startup returns STOPPED (exit 1), its worker address and the native
 reason. Continue with that same worker: inspect, answer an authorized dialog,
