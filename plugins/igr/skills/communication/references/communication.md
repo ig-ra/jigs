@@ -23,15 +23,15 @@ roles, not identifiers. These are the terms the ticket flow uses:
 | terminal address | Opaque comm target for the terminal | `self`, `spawn`, `list` | The terminal's life; survives `/clear`, resume and pane moves | Every `--to`; callbacks | `address` |
 | display name | What a human reads, e.g. `igr-44`, `codex-44` | `label --name`, `spawn --name` | Until refused, or cleared by `/clear` or a restart | Recognising the pane; never routes | `name` |
 | ticket label | The ticket number on the tab | `label VALUE`, only over an empty or numeric label | Until relabelled; a label a human typed is kept | Recognising the tab | none |
-| conversation ID | The agent's conversation, for explicit resume | The agent (codex reports `CODEX_THREAD_ID`) | Changes at every `/clear` | Resume after the terminal is gone | `session` is the native value and may be null; the ticket keeps the reported one |
+| conversation ID | The agent's conversation, for explicit resume | The agent (codex reports `CODEX_THREAD_ID`) | Changes at every `/clear` | Resume after the terminal is gone | `session` is the native value and may be null |
 | view | How a human sees the terminal: a pane in a tab today | `spawn` places it beside the caller | The terminal's life | Watching; comm cannot open or focus it | none |
 
 Pass a terminal address unchanged as `--to ADDRESS`, quoted as one shell argument.
 Never construct or parse it: it holds the backend, connection scope and stable
 terminal identity, and comm resolves the current pane on each call. A replaced
 terminal gets a new address. There is no bind file, name-repair step, backend
-override or silent fallback. A missing terminal is an error requiring session
-reconciliation, not a respawn.
+override or silent fallback. A missing terminal is an error: comm never respawns
+on its own; the caller decides (the ticket flow asks its human).
 
 | Action | CLI arguments | Result |
 |---|---|---|
@@ -74,7 +74,8 @@ use `answer`, then observation-only `wait` in the background and inspect again.
 It sends text and Enter deliberately through the pane. Ordinary prompts refused
 while blocked never fall back to raw keys. Waiting sends no keys; Escape can
 interrupt an answer. Chat questions also require inspection and an answer, not a
-claim that the assignment finished.
+claim that the assignment finished. A reply to a chat question is a new file
+round on the same answer path, not a bare signal.
 
 ## File rounds and caller harness
 
@@ -128,15 +129,17 @@ The lead obtains its own terminal address with `self` and supplies it in the act
 
 ```text
 python3 /absolute/plugin/skills/communication/scripts/comm.py notify --to <opaque-lead-address> ready /absolute/worktree/igr/answer.md
-python3 /absolute/plugin/skills/communication/scripts/comm.py notify --to <opaque-lead-address> evidence C44-NEW /absolute/worktree/igr/design-check.md
+python3 /absolute/plugin/skills/communication/scripts/comm.py notify --to <opaque-lead-address> evidence C44-NEW /absolute/worktree/igr/evidence-requests.md
 ```
 
-The worker does not need self to notify. Notifications are file-read hints, not
+The command path is the canonical checkout's, exactly as in the authorization
+gate below; never the skill base directory or a worktree copy, which the allow
+rule does not match. The worker does not need self to notify. Notifications are file-read hints, not
 approval or task authority. A failed callback leaves the answer intact. Inspect
 an unavailable recipient's connection/terminal and saved session; do not diagnose
 it solely as a missing name, repair names or guess another recipient.
 
-The ticket's files record the worker terminal address, the worker-reported conversation ID,
+The ticket's files record the worker terminal address,
 assignment/active brief and answer paths. The caller owns that checkpoint; comm
 neither writes nor parses it. Clear/fork in the same terminal keeps its address.
 If the lead terminal was replaced, inspect the recorded worker and read any

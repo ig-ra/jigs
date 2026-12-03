@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watch a codex agent during an implementing run. Exits with one line when it
-# compacts, commits, stops, or its uncommitted source diff grows past a threshold.
+# compacts, commits, stops, becomes unreachable, or its uncommitted source diff grows past a threshold.
 # Usage: watch-codex.sh <worker-address> <worktree> [max-diff-lines (default 1500)]
 ADDRESS=${1:?worker address from comm}
 WT=${2:?worktree path}
@@ -9,12 +9,14 @@ COMM=$(cd "$(dirname "$0")/../../communication/scripts" && pwd)/comm.py
 ctx_of() { printf '%s\n' "$observation" | grep -o '"context":[0-9][0-9]*' | cut -d: -f2; }
 PATHS=; for d in src scripts internal; do [ -d "$WT/$d" ] && PATHS="$PATHS $d"; done; PATHS=${PATHS:-.}
 diff_lines() { git -C "$WT" diff --numstat -- $PATHS | awk '{s+=$1+$2} END {print s+0}'; }
-observation=$(python3 "$COMM" inspect --to "$ADDRESS" 2>/dev/null) || observation=
+observe() { if observation=$(python3 "$COMM" inspect --to "$ADDRESS" 2>/dev/null); then lost=0; else observation=; lost=$((lost + 1)); fi; }
+lost=0; observe
 prev_ctx=$(ctx_of)
 prev_head=$(git -C "$WT" rev-parse HEAD)
 while true; do
   sleep 20
-  observation=$(python3 "$COMM" inspect --to "$ADDRESS" 2>/dev/null) || observation=
+  observe
+  if [ "$lost" -ge 3 ]; then echo "LOST: worker unreachable for 3 checks at $(date +%H:%M)"; exit 0; fi
   ctx=$(ctx_of)
   head=$(git -C "$WT" rev-parse HEAD)
   status=$(printf '%s\n' "$observation" | grep -o '"status":"[a-z]*"' | head -1 | cut -d'"' -f4)

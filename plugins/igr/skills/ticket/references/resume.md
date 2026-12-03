@@ -23,7 +23,7 @@ Scope exclusions: <short scope fence or its artifact path>
 PR: <number and URL, or none>
 Head: <local HEAD SHA>
 Base: <review/base ref and its observed SHA, or unknown>
-Codex: <worker terminal address; conversation ID in igr/codex-id; current assignment/active brief and reply file, or none>
+Codex: <worker terminal address; current assignment/active brief and reply file, or none>
 Watcher: <purpose, task/process id, status and parameters needed to rearm, or none>
 State: igr/state.json
 Evidence: <review/check artifact, result and exact head/base or inputs it covers>
@@ -41,7 +41,7 @@ Phase records the actual position: `design` through approval, `develop` for impl
 
 Keep detailed evidence in the existing model, plan, findings and review files. `igr/state.json` remains authoritative for band state and open timer ids: point to it instead of copying or resetting those ids. An interrupted pass is incomplete unless its artifact proves completion. Preserve outstanding human decisions as outstanding.
 
-`igr/codex-id` holds codex's conversation ID; codex overwrites it after every spawn and `/clear`. Until it does, the file holds the previous conversation, which a resume would restore; either way the resumed codex rereads the plan files. Never guess an ID. With no file, a new codex starts from the plan files. [loop.md](loop.md) says when codex writes it; the [communication reference's resume recipe](../../communication/references/communication.md#runtime-recipes) says how to resume.
+A lost codex conversation is not resumed: a new codex starts from the plan files ([loop.md](loop.md), "Lost worker").
 
 ## Hand off to a fresh session
 
@@ -73,7 +73,7 @@ Before changing anything:
 - Read the ticket, its "Final plan" comment, `igr/final-plan.md` and the comments created or edited after the checkpoint's `Updated:` time (`list_comments` ordered by update time). Read the referenced contract/plan, unresolved findings and `igr/state.json`. A `develop` or `review` checkpoint needs recorded approval, not merely a Model B file. A missing approval or a conflicting contract needs reconciliation before implementation continues; a pending decision remains pending.
 - If there is a PR, use `tk pr state <PR>` and read the PR's head/base refs to confirm it belongs to the recorded branch. Follow the session's GitHub auth/sandbox rules. Compare its current head and base with the checkpoint and local Git evidence; local and remote heads may legitimately differ while Codex is working.
 - Treat recorded review/check passes as evidence for their recorded inputs only. When HEAD, base, dependencies or relevant configuration changed, inspect those changes before deciding which evidence still applies. Follow the loop/repo's reuse rules; a checkpoint is not permission to skip a required check or repeat an unchanged gate.
-- When a worker or watcher is recorded, read the [communication reference](../../communication/references/communication.md). Verify the saved worker terminal address against the live inventory, worktree, current activity, assignment and completed reply. Resume a lost conversation through comm only with the ID in `igr/codex-id`. A saved task id does not prove a watcher is still running.
+- When a worker or watcher is recorded, read the [communication reference](../../communication/references/communication.md). Verify the saved worker terminal address against the live inventory, worktree, current activity, assignment and completed reply. A saved task id does not prove a watcher is still running.
 
 Changed HEAD/base, a finished agent or a missing watcher can be normal progress. Read the new diff/report/results, reconcile the checkpoint and invalidate only evidence whose inputs changed. A wrong ticket/branch, unresolved contract change or unavailable required evidence stops dependent work. Keep the approved contract intact while reconciling.
 

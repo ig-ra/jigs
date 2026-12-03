@@ -311,10 +311,12 @@ Four faces of one failure.
 
 - **Briefs and answers go in files** in `LOCAL`, the worktree's ignored `igr/` folder (`../SKILL.md`).
   The message to codex only says "Read and follow <path>"; a long brief quoted inline breaks. Each
-  brief that expects an answer ends with its answer path and the notify line from the
-  [communication channel](../../communication/references/communication.md), "Callbacks and
-  recovery", spelled exactly as there (the codex allow rule matches only that spelling). I read the
-  answer file, not the screen: its scrollback is short.
+  brief that expects an answer ends with its answer path. A brief sent as a waiting file round has no
+  ready callback: the round already wakes me, and a callback would wake me twice. Other briefs end
+  with the notify line from the [communication channel](../../communication/references/communication.md),
+  "Callbacks and recovery", spelled exactly as there (the codex allow rule matches only that
+  spelling); design briefs keep the evidence callback. I read the answer file, not the screen: its
+  scrollback is short.
 - **After codex compacts, it forgets where the spec lives.** Every later brief names the spec file or
   ticket comment.
 
@@ -358,9 +360,10 @@ was caught this way).
 - **Send every brief that expects an answer as a file round**
   ([communication channel](../../communication/references/communication.md), "File rounds and caller
   harness"): it waits for codex and wakes me when codex stops or blocks. Without it there is no
-  notification, and a codex stuck on a question goes unnoticed. Steers, evidence acknowledgements,
-  `/clear` and the plan-step continuation after it (`loop.md`, "Clear between steps") are signals:
-  sent without waiting, with no answer file; the watcher observes the continuation.
+  notification, and a codex stuck on a question goes unnoticed. The go after a read-back, steers,
+  evidence acknowledgements, `/clear` and the plan-step continuation after it (`loop.md`, "Clear
+  between steps") are signals: sent without waiting, with no answer file; the watcher observes
+  implementing runs, so a step's end wakes me once.
 - **In a file that moves, cite the statement, not the line.** Give the anchor text or the object
   name and let it locate them. My line numbers went stale four times in one day on one migration
   file, and one stale citation had me reporting that the migration died before our fix when it had
