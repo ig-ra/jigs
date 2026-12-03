@@ -168,10 +168,11 @@ middle of a PR, to review findings, and to CI failures: a fix brief carries the 
 numbers, never "my reading" of the cause. A batch of review or bot findings counts as a problem: sort
 it per `loop.md` After code step 2, and give judgment-track findings to codex without my verdict.
 
-**Share observations, not interpretations.** Codex cannot reach prod, so prod facts go in the first
-brief as observations: the query, environment and time, scope, result and limits. Withholding them
-costs a round and buys no independence; independence protects the judgment about what follows from
-the facts, not the rediscovery of facts. What stays out is my reading: no design, no conclusion, and
+**Share observations, not interpretations.** Codex cannot reach prod or other repos, so facts from
+them go in the first brief as observations: the query, environment and time, scope, result and
+limits. Withholding them costs a round and buys no independence; independence protects the judgment
+about what follows from the facts, not the rediscovery of facts. What codex can read itself gets a
+pointer, not a paste. What stays out is my reading: no design, no conclusion, and
 no fact titled with the claim under examination ("unused X"). Label call-site and file lists as
 discovery results with their exclusions, and ask codex to look for a counterexample outside them.
 Numbers already on the ticket or PR are claims to re-check. A number that measures a population I
@@ -303,6 +304,19 @@ Four faces of one failure.
 - **Did CI actually run?** A pushed head had zero Actions runs while review apps still posted. "Checks
   are showing" is not "the suite ran."
 - **Never call a gate green before it executed**, mine or its. Quote the gate's own words.
+- **Humans may instruct codex directly.** Before calling a branch commit drift or proposing a revert,
+  ask codex whether it was asked for.
+
+## Briefs and replies
+
+- **Briefs and answers go in files** in `LOCAL`, the worktree's ignored `igr/` folder (`../SKILL.md`).
+  The message to codex only says "Read and follow <path>"; a long brief quoted inline breaks. Each
+  brief that expects an answer ends with its answer path and the notify line from the
+  [communication channel](../../communication/references/communication.md), "Callbacks and
+  recovery", spelled exactly as there (the codex allow rule matches only that spelling). I read the
+  answer file, not the screen: its scrollback is short.
+- **After codex compacts, it forgets where the spec lives.** Every later brief names the spec file or
+  ticket comment.
 
 ## Fresh sessions and steering
 
@@ -337,10 +351,16 @@ was caught this way).
   parity gate. Cost one red CI round.
 - **Replace versus extend.** When it edits a lookup table, say which you mean. Its "fix" to a
   test-selection map replaced an entry and silently dropped an existing test from coverage.
+- **The worktree comes first,** cut from the default branch on `origin` (for example `origin/main`),
+  never local HEAD. For tickets, `/igr:ticket start` creates it.
 - **It commits and opens PRs unless told not to.** Say so when it matters.
 - **`git diff main..HEAD` shows phantom deletions** once main moves. Use `git merge-base` first.
-- **Send every message to codex as in `herdr-codex.md`, "Waiting".** Without that wait there is no
-  notification, and a codex stuck on a question goes unnoticed.
+- **Send every brief that expects an answer as a file round**
+  ([communication channel](../../communication/references/communication.md), "File rounds and caller
+  harness"): it waits for codex and wakes me when codex stops or blocks. Without it there is no
+  notification, and a codex stuck on a question goes unnoticed. Steers, evidence acknowledgements,
+  `/clear` and the plan-step continuation after it (`loop.md`, "Clear between steps") are signals:
+  sent without waiting, with no answer file; the watcher observes the continuation.
 - **In a file that moves, cite the statement, not the line.** Give the anchor text or the object
   name and let it locate them. My line numbers went stale four times in one day on one migration
   file, and one stale citation had me reporting that the migration died before our fix when it had
@@ -349,3 +369,7 @@ was caught this way).
   silently delete words from the brief.
 - **Never send keys while waiting.** A wait that presses keys can interrupt a turn mid-answer. Waits
   only read.
+- **My session is isolated to its worktree.** It refuses git in another worktree, shell variables in
+  commands and complex inline shell. Use plain `git -C <path>` commands and put loops in a script
+  file. Ask the codex in a worktree to do that worktree's git operations (rebase, push), or read
+  another branch with `git fetch` plus `git show origin/<branch>:<path>`.
