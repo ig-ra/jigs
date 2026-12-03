@@ -839,7 +839,7 @@ def prep_command(ctx: Context, a: argparse.Namespace) -> int:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cwd", type=Path, default=Path.cwd(), help="local git/Herdr context")
+    p.add_argument("--cwd", type=Path, default=Path.cwd(), help="local git/channel context")
     p.add_argument("--repo", help="GitHub OWNER/REPO; default: origin")
     p.add_argument("--json", action="store_true", help="structured output")
     sub = p.add_subparsers(dest="command", required=True)

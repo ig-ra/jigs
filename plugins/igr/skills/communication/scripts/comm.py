@@ -117,21 +117,23 @@ def list_peers() -> list[JSON]:
             for p in _herdr(["pane", "list"], scope)["panes"]]
 
 
-def label(value: str, to: str | None = None) -> JSON:
+def label(value: str, to: str | None = None, name: str | None = None) -> JSON:
     scope, pane = _resolve(to or self_address())
-    _herdr(["tab", "rename", pane["tab_id"], value], scope)
-    return {"result": "LABELED", "address": _address(scope, pane["terminal_id"])}
+    tab = _herdr(["tab", "get", pane["tab_id"]], scope)["tab"].get("label") or ""
+    if not tab or tab.isdigit():  # empty, Herdr's default number or a ticket number; keep a human's label
+        _herdr(["tab", "rename", pane["tab_id"], value], scope)
+        tab = value
+    if name is not None:
+        _herdr(["agent", "rename", pane["pane_id"], name], scope)
+    return {"result": "LABELED", "address": _address(scope, pane["terminal_id"]), "tab": tab}
 
 
-def spawn(cwd: Path, name: str) -> JSON:
+def spawn(cwd: Path, name: str, placement: str = "right") -> JSON:
     cwd = cwd.resolve()
     if not cwd.is_dir() or not re.fullmatch(r"codex-[0-9]+", name):
         raise CommError("spawn needs an existing worktree directory and codex-<N> name", 2)
     scope, caller = _resolve(self_address())
-    layout = _herdr(["pane", "layout", "--pane", caller["pane_id"]], scope)["layout"]
-    rect = next(p["rect"] for p in layout["panes"] if p["pane_id"] == caller["pane_id"])
-    direction = "right" if rect["width"] >= 2 * rect["height"] else "down"
-    pane = _herdr(["pane", "split", "--pane", caller["pane_id"], "--direction", direction,
+    pane = _herdr(["pane", "split", "--pane", caller["pane_id"], "--direction", placement,
                    "--cwd", str(cwd), "--no-focus"], scope)["pane"]
     try:
         agent = _herdr(["agent", "start", name, "--kind", "codex", "--pane", pane["pane_id"]], scope)["agent"]
@@ -152,11 +154,15 @@ def close(to: str) -> JSON:
 def inspect(to: str, lines: int = 80) -> JSON:
     scope, pane = _resolve(to)
     source = "visible" if pane.get("agent_status") == "blocked" else "recent-unwrapped"
-    screen = _herdr(["pane", "read", pane["pane_id"], "--source", source,
-                     "--lines", str(lines)], scope, text=True)
-    if not screen and source != "visible":
-        screen = _herdr(["pane", "read", pane["pane_id"], "--source", "visible",
+    try:
+        screen = _herdr(["pane", "read", pane["pane_id"], "--source", source,
                          "--lines", str(lines)], scope, text=True)
+        if not screen and source != "visible":
+            screen = _herdr(["pane", "read", pane["pane_id"], "--source", "visible",
+                             "--lines", str(lines)], scope, text=True)
+    except CommError as e:
+        return {**_record(pane, scope), "screen": None, "context": None,
+                "screen_error": str(e)}
     contexts = re.findall(r"Context ([0-9]+)% left", screen)
     return {**_record(pane, scope), "screen": screen,
             "context": int(contexts[-1]) if contexts else None}
@@ -184,8 +190,8 @@ def wait(to: str, timeout: float = 1800) -> JSON:
 
 def answer(to: str, text: str) -> JSON:
     scope, pane = _resolve(to)
-    if pane.get("agent_status") != "blocked":
-        raise CommError("recipient is not showing a blocked dialog; inspect first", 1)
+    if pane.get("agent_status") not in ("blocked", "idle"):
+        raise CommError("recipient is not blocked or idle; inspect first", 1)
     _herdr(["pane", "send-text", pane["pane_id"], text], scope)
     _herdr(["pane", "send-keys", pane["pane_id"], "enter"], scope)
     return {"result": "SUBMITTED", "address": to}
@@ -310,11 +316,13 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("list").set_defaults(func=lambda: {"peers": list_peers()})
     cmd = sub.add_parser("label")
     cmd.add_argument("value")
+    cmd.add_argument("--name")
     cmd.add_argument("--to")
     cmd.set_defaults(func=label)
     cmd = sub.add_parser("spawn")
     cmd.add_argument("--cwd", type=Path, required=True)
     cmd.add_argument("--name", required=True)
+    cmd.add_argument("--placement", choices=("right", "down"), default="right")
     cmd.set_defaults(func=spawn)
     for action, fn in (("close", close), ("inspect", inspect), ("signal", signal),
                        ("wait", wait), ("answer", answer), ("send", send), ("notify", notify)):

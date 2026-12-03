@@ -40,43 +40,74 @@ def clock():
 
 
 class CommunicationTests(unittest.TestCase):
-    def test_blocked_startup_returns_address_and_inspects_visible_dialog(self):
-        with tempfile.TemporaryDirectory() as folder:
-            caller = {"pane_id": "w1:p1", "terminal_id": "term-self"}
-            worker = {**PANE, "agent": "codex", "agent_status": "blocked",
-                      "agent_session": {"value": "worker-session"}}
-            panes = [caller]
-            history = ""
-            dialog = "Update available: 1. Update now 2. Skip 3. Skip until next version"
-            def respond(command, *args, **kwargs):
-                if command[:2] == ["pane", "current"]:
-                    return {"pane": caller}
-                if command[:2] == ["pane", "list"]:
-                    return {"panes": panes}
-                if command[:2] == ["pane", "layout"]:
-                    return {"layout": {"panes": [{**caller, "rect": {"width": 200, "height": 60}}]}}
-                if command[:2] == ["pane", "split"]:
-                    panes.append(worker)
-                    return {"pane": worker}
-                if command[:2] == ["agent", "start"]:
-                    raise comm.CommError("herdr: agent_not_ready: startup blocked", source_code="agent_not_ready")
-                if command[:2] == ["pane", "read"]:
-                    return dialog if command[command.index("--source") + 1] == "visible" else history
-                self.fail(f"unexpected startup recovery command: {command}")
-            with patch.object(comm, "_scope", return_value=SCOPE), \
-                    patch.object(comm, "_herdr", side_effect=respond), \
+    def test_label_keeps_a_human_tab_label_and_names_the_callers_agent(self):
+        for current, shown in (("3", "7"), ("my notes", "my notes")):
+            with self.subTest(current=current), \
+                    patch.object(comm, "self_address", return_value=TARGET), \
+                    patch.object(comm, "_resolve", return_value=(SCOPE, {**PANE, "tab_id": "w1:t1"})), \
+                    patch.object(comm, "_herdr", return_value={"tab": {"label": current}}) as api, \
                     patch("sys.stdout", new_callable=io.StringIO) as out:
-                self.assertEqual(comm.main(["spawn", "--cwd", folder, "--name", "codex-9945"]), 1)
-                result = json.loads(out.getvalue())
-                self.assertEqual((result["result"], result["address"], result["status"]),
-                                 ("STOPPED", TARGET, "blocked"))
-                self.assertIn("agent_not_ready", result["reason"])
-                self.assertEqual(len(panes), 2)
-                self.assertEqual(comm.inspect(result["address"])["screen"], dialog)
-                worker["agent_status"] = "idle"
-                self.assertEqual(comm.inspect(result["address"])["screen"], dialog)
-                history = "Context 74% left"
-                self.assertEqual(comm.inspect(result["address"])["context"], 74)
+                self.assertEqual(comm.main(["label", "7", "--name", "team-7"]), 0)
+            renames = [call.args for call in api.call_args_list if call.args[0][1] == "rename"]
+            tab_rename = [(["tab", "rename", "w1:t1", "7"], SCOPE)] if current == "3" else []
+            self.assertEqual(renames, tab_rename + [(["agent", "rename", PANE["pane_id"], "team-7"], SCOPE)])
+            self.assertEqual(json.loads(out.getvalue()), {"result": "LABELED", "address": TARGET, "tab": shown})
+
+    def test_blocked_startup_returns_address_and_inspects_visible_dialog(self):
+        for placement_args, direction in (([], "right"), (["--placement", "down"], "down")):
+            with self.subTest(placement=direction), tempfile.TemporaryDirectory() as folder:
+                caller = {"pane_id": "w1:p1", "terminal_id": "term-self"}
+                worker = {**PANE, "agent": "codex", "agent_status": "blocked",
+                          "agent_session": {"value": "worker-session"}}
+                panes = [caller]
+                history = ""
+                dialog = "Update available: 1. Update now 2. Skip 3. Skip until next version"
+                def respond(command, *args, **kwargs):
+                    if command[:2] == ["pane", "current"]:
+                        return {"pane": caller}
+                    if command[:2] == ["pane", "list"]:
+                        return {"panes": panes}
+                    if command[:2] == ["pane", "split"]:
+                        self.assertEqual(command, ["pane", "split", "--pane", caller["pane_id"],
+                                                   "--direction", direction, "--cwd", str(Path(folder).resolve()), "--no-focus"])
+                        panes.append(worker)
+                        return {"pane": worker}
+                    if command[:2] == ["agent", "start"]:
+                        raise comm.CommError("herdr: agent_not_ready: startup blocked", source_code="agent_not_ready")
+                    if command[:2] == ["pane", "read"]:
+                        return dialog if command[command.index("--source") + 1] == "visible" else history
+                    self.fail(f"unexpected startup recovery command: {command}")
+                with patch.object(comm, "_scope", return_value=SCOPE), \
+                        patch.object(comm, "_herdr", side_effect=respond), \
+                        patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(comm.main(["spawn", "--cwd", folder, "--name", "codex-9945", *placement_args]), 1)
+                    result = json.loads(out.getvalue())
+                    self.assertEqual((result["result"], result["address"], result["status"]),
+                                     ("STOPPED", TARGET, "blocked"))
+                    self.assertIn("agent_not_ready", result["reason"])
+                    self.assertEqual(len(panes), 2)
+                    self.assertEqual(comm.inspect(result["address"])["screen"], dialog)
+                    worker["agent_status"] = "idle"
+                    self.assertEqual(comm.inspect(result["address"])["screen"], dialog)
+                    history = "Context 74% left"
+                    self.assertEqual(comm.inspect(result["address"])["context"], 74)
+
+        with patch.object(comm, "_resolve", return_value=(SCOPE, {**PANE, "agent_status": "idle"})), \
+                patch.object(comm, "_herdr", side_effect=comm.CommError("screen read failed")):
+            observation = comm.inspect(TARGET)
+        self.assertEqual((observation["status"], observation["screen"], observation["context"],
+                          observation["screen_error"]), ("idle", None, None, "screen read failed"))
+
+        with patch.object(comm, "_resolve", return_value=(SCOPE, {**PANE, "agent_status": "idle"})) as resolve, \
+                patch.object(comm, "_herdr") as api:
+            self.assertEqual(comm.answer(TARGET, "1")["result"], "SUBMITTED")
+            self.assertEqual([call.args[0][:2] for call in api.call_args_list],
+                             [["pane", "send-text"], ["pane", "send-keys"]])
+            api.reset_mock()
+            resolve.return_value = (SCOPE, {**PANE, "agent_status": "working"})
+            with self.assertRaises(comm.CommError):
+                comm.answer(TARGET, "1")
+            api.assert_not_called()
 
     def test_inventory_keeps_latest_pane_state_and_normalizes_sessions(self):
         own = {"pane_id": "w1:p1", "terminal_id": "term-self", "agent_session": None}

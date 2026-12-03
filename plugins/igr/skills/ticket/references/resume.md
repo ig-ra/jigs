@@ -23,7 +23,7 @@ Scope exclusions: <short scope fence or its artifact path>
 PR: <number and URL, or none>
 Head: <local HEAD SHA>
 Base: <review/base ref and its observed SHA, or unknown>
-Codex: <agent name, pane id, explicit session id if known; current assignment and reply file, or none>
+Codex: <worker terminal address; current assignment/active brief and reply file, or none>
 Watcher: <purpose, task/process id, status and parameters needed to rearm, or none>
 State: igr/state.json
 Evidence: <review/check artifact, result and exact head/base or inputs it covers>
@@ -41,18 +41,16 @@ Phase records the actual position: `design` through approval, `develop` for impl
 
 Keep detailed evidence in the existing model, plan, findings and review files. `igr/state.json` remains authoritative for band state and open timer ids: point to it instead of copying or resetting those ids. An interrupted pass is incomplete unless its artifact proves completion. Preserve outstanding human decisions as outstanding.
 
+A lost codex conversation is not resumed: a new codex starts from the plan files ([loop.md](loop.md), "Lost worker").
+
 ## Hand off to a fresh session
 
 The loop hands off at fixed points only (`loop.md`): after approval, before the implement dispatch (phase `develop`); when codex reports a PR ready, before its reviews (phase `review`); and when the next PR of a multi-PR ticket starts after the previous one merged (phase `develop`). The PR-ready handoff happens only when the checkpoint's phase moves from `develop` to `review`; a fix report while already in `review` keeps the session, as do all ordinary review/fix rounds. Trivial changes do not hand off.
 
 1. Stop this session's own background watchers (TaskStop) and record in `Watcher:` what the next session must rearm. Codex keeps running in its own pane; never stop it for a handoff.
 2. Save the checkpoint with the new phase, and with `Loop position` and `Next action` set to the action after the handoff: the codex dispatch for `develop`, After code step 1 for `review`. A resumed session never repeats the handoff that created it. Before `/clear`, record every pending design fact and C, X or D event with `tk design`: `/clear` drops whatever exists only in the conversation. Token counts need nothing here; finish reads them from the usage logs.
-3. Inside Herdr, queue the reset into my own pane by its agent name (`<key>` from start step 3; the worktree guard refuses `$HERDR_PANE_ID`), as two separate submissions without `--wait`:
-   - `herdr agent prompt <key> "/clear"`
-   - `herdr agent prompt <key> "/igr:ticket resume <KEY> <worktree>"`, with the worktree's absolute path: after `/clear` the session is back in the directory Claude was launched from, which may not be the worktree or even a Git repository.
-
-   Then end the turn with one short line naming the handoff. Claude Code runs the queued `/clear` after the turn ends, which starts a new session, then runs the resume prompt in it.
-4. Outside Herdr, or if the agent name does not resolve to my own pane, report the handoff and ask the human to type `/clear`, then `/igr:ticket resume <KEY> <worktree>`.
+3. Follow the [communication reference's handoff recipe](../../communication/references/communication.md#runtime-recipes), using my terminal address from comm `self` and the worktree's absolute path. After `/clear` the session returns to the directory Claude was launched from, which may not be the worktree or even a Git repository. End the turn with one short line naming the handoff.
+4. If the channel is unavailable or my terminal address cannot be verified, report the handoff and ask the human to type `/clear`, then `/igr:ticket resume <KEY> <worktree>`.
 
 A failed or interrupted handoff leaves the saved checkpoint; `/igr:ticket resume` in any session continues from it.
 
@@ -75,7 +73,7 @@ Before changing anything:
 - Read the ticket, its "Final plan" comment, `igr/final-plan.md` and the comments created or edited after the checkpoint's `Updated:` time (`list_comments` ordered by update time). Read the referenced contract/plan, unresolved findings and `igr/state.json`. A `develop` or `review` checkpoint needs recorded approval, not merely a Model B file. A missing approval or a conflicting contract needs reconciliation before implementation continues; a pending decision remains pending.
 - If there is a PR, use `tk pr state <PR>` and read the PR's head/base refs to confirm it belongs to the recorded branch. Follow the session's GitHub auth/sandbox rules. Compare its current head and base with the checkpoint and local Git evidence; local and remote heads may legitimately differ while Codex is working.
 - Treat recorded review/check passes as evidence for their recorded inputs only. When HEAD, base, dependencies or relevant configuration changed, inspect those changes before deciding which evidence still applies. Follow the loop/repo's reuse rules; a checkpoint is not permission to skip a required check or repeat an unchanged gate.
-- When a Codex pane or watcher is recorded, read `herdr-codex.md` and the available Herdr skill. Inspect the live pane inventory, worktree, current activity and reply artifact. Agent names can disappear on restart; use recorded pane/session ids to identify the existing run. A saved task id does not prove a watcher is still running.
+- When a worker or watcher is recorded, read the [communication reference](../../communication/references/communication.md). Verify the saved worker terminal address against the live inventory, worktree, current activity, assignment and completed reply. A saved task id does not prove a watcher is still running.
 
 Changed HEAD/base, a finished agent or a missing watcher can be normal progress. Read the new diff/report/results, reconcile the checkpoint and invalidate only evidence whose inputs changed. A wrong ticket/branch, unresolved contract change or unavailable required evidence stops dependent work. Keep the approved contract intact while reconciling.
 
@@ -83,7 +81,7 @@ Changed HEAD/base, a finished agent or a missing watcher can be normal progress.
 
 When the session's current directory is already the verified worktree (the usual case after a handoff), skip `EnterWorktree`: it would only prompt again. Otherwise enter the worktree with `EnterWorktree`; if it refuses (for example from a non-Git directory), run a Bash `cd <worktree>` and retry; if it still refuses, use literal absolute paths and `git -C <worktree>`.
 
-Inside Herdr, restore my agent name before any brief to codex, because `/clear` can drop it and codex replies to it: read my pane id with `herdr pane current --current` (the worktree guard refuses commands that name `$HERDR_PANE_ID`), and when `herdr agent get <key>` does not resolve to that pane, run `herdr agent rename <pane id> <key>`. If another live agent holds the name, report it instead.
+When the channel is available, obtain my terminal address with comm `self` and re-run `label <N> --name <key>` to restore the lead pane name after `/clear` or restart; a tab label you typed yourself is kept. If the agent rename is refused, report it and continue; names never route. If the lead terminal changed, follow the [communication reference, "Callbacks and recovery"](../../communication/references/communication.md#callbacks-and-recovery) before any dispatch.
 
 Read `loop.md` and the repo instructions/working memories needed for this phase, then continue from the checkpoint's exact loop position. `loop.md` decides how a step runs; the checkpoint only says where and with what data. If the checkpoint names a method, tool, skill or workflow that the loop step does not, follow `loop.md`, correct the checkpoint and add a line to `corrections.md`:
 
@@ -92,6 +90,6 @@ Read `loop.md` and the repo instructions/working memories needed for this phase,
 - `review`: continue the recorded review/fix/check/merge-wait action. Keep ordinary fix rounds in the existing review context and preserve the loop's review/rerun rules.
 - `finish`: run the existing finish procedure, including its delivery and cleanup proofs.
 
-Restore a codex agent name only after confirming the pane's identity and absence of a conflicting name. Rearm a missing watcher for an active run only after confirming an equivalent watcher is not already alive. Retain open timers from `state.json`; close/report them through `tk step` when their run actually reports. A resume is neither a new dispatch nor a completed review.
+Rearm a missing owned watcher for an active run only after confirming an equivalent watcher is not already alive. Retain open timers from `state.json`; close/report them through `tk step` when their run actually reports. A resume is neither a new dispatch nor a completed review.
 
 Refresh `resume.md` from the verified state, report the phase and immediate next action in one short line, and continue unless that action awaits a human or is blocked. A resumed conversation does not repeat ticket intake, restart the design or re-ask an already recorded approval. New evidence of a contract gap follows the existing decision process.

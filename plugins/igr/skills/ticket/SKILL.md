@@ -5,12 +5,13 @@ description: "Linear ticket lifecycle for any repo. start prepares a ticket and 
 
 # Ticket lifecycle
 
-Normal shell entry: `tk go IGR-15` (full key, any case) or `tk go 15`. A bare number uses the one team shared by this repo's registered ticket worktrees under `.worktrees/<owner>/<team>-<n>`; none or mixed teams requires a full key. `go` prepares or reuses the worktree, labels the Herdr tab, then replaces itself with Claude there, passing only `/igr:ticket start KEY` or `/igr:ticket resume KEY`, plus `--model M` when given (`tk go 15 --model sonnet`; omitted = Claude's default model). A checkpoint takes precedence; otherwise merged work is reported without launching. `go` reads worktrees and GitHub, never Linear.
+Normal shell entry: `tk go IGR-15` (full key, any case) or `tk go 15`. A bare number uses the one team shared by this repo's registered ticket worktrees under `.worktrees/<owner>/<team>-<n>`; none or mixed teams requires a full key. `go` prepares or reuses the worktree, labels the tab, then replaces itself with Claude there, passing only `/igr:ticket start KEY` or `/igr:ticket resume KEY`, plus `--model M` when given (`tk go 15 --model sonnet`; omitted = Claude's default model). A checkpoint takes precedence; otherwise merged work is reported without launching. `go` reads worktrees and GitHub, never Linear.
 
-One-time PATH setup: with `~/.local/bin` on PATH, link `tk` from the **canonical jigs checkout**, so removing a ticket worktree cannot break it. Substitute its absolute path:
+One-time PATH setup: with `~/.local/bin` on PATH, link `tk` and `tk-comm` from the **canonical jigs checkout**, so removing a ticket worktree cannot break them. Substitute its absolute path:
 ```sh
 mkdir -p ~/.local/bin
 ln -s /absolute/path/to/jigs/plugins/igr/skills/ticket/scripts/tk ~/.local/bin/tk
+ln -s /absolute/path/to/jigs/plugins/igr/skills/communication/scripts/comm.py ~/.local/bin/tk-comm
 ```
 
 Inside an existing Claude session, `/igr:ticket start` remains the fallback.
@@ -44,8 +45,8 @@ Ticket status follows the work: `start` moves the ticket to In Progress; the fir
 
 One Linear ticket key, `<TEAM>-<digits>` in any case, for example `ABC-123`, `abc-123` or `Abc-123`. A bare number (`123`) is accepted when the team prefix is known: from the current branch or worktree name, or from an earlier ticket in this session. Normalize:
 - `KEY` = the team prefix in upper case, a hyphen, and the digits, for example `ABC-123`. Use it for Linear and the state's ticket key.
-- `key` = lowercase, for example `abc-123`. Use it for the worktree folder and the pane name.
-- `N` = the digits only, for example `123`. Use it for the herdr tab label.
+- `key` = lowercase, for example `abc-123`. Use it for the worktree folder and my display name.
+- `N` = the digits only, for example `123`. Use it for the tab label.
 
 If no digits are given, or a bare number comes with no known team prefix, ask for the full key and stop.
 
@@ -76,21 +77,15 @@ If the session's cwd already is the returned registered ticket worktree (for exa
 
 **Local ignore, before entering:** read the common Git directory from `git -C <REPO> rev-parse --path-format=absolute --git-common-dir`. In its `info/exclude`, ensure the root-only local line `/igr/` exists, appending it if absent and preserving other lines. This is shared by every worktree and never committed. Verify `git -C <worktree> check-ignore --verbose igr/state.json` reports the `/igr/` pattern; check `git -C <worktree> ls-files -- igr/` is empty. If ticket files are tracked, stop and report them. All ticket writes, including codex's, go to `LOCAL`; `tk step` requires that same `/igr/` pattern before writing. It covers only root ticket files; nested source folders such as `plugins/igr/` stay visible to Git.
 
-#### 3. Pane name and tab label = the ticket
+#### 3. Terminal address and labels
 
-Do this **before** entering the worktree: once the session is in a worktree, the worktree guard refuses any command that uses `$HERDR_PANE_ID` or `$HERDR_TAB_ID`, even a plain one.
-
-Check `test "${HERDR_ENV:-}" = 1`. If it fails, skip this step. Two different names, both set here:
-- **Agent name** (what codex replies to): `herdr agent rename "$HERDR_PANE_ID" <key>`, for example `abc-123`. Herdr agent names must start with a lowercase letter, so a bare `123` is refused. Codex replies to this name (`herdr agent prompt abc-123 ...`), and the codex for this ticket is named `codex-<N>` when it is spawned. If another live agent already holds the name, report it instead of renaming.
-- **Tab label** (what shows in the herdr tab bar): `herdr tab rename "$HERDR_TAB_ID" <N>`, for example `123`. Tabs are labelled with the bare ticket number. The agent rename does not change the tab label.
-
-If the session is already in a worktree, use literal ids instead: the agent rename returns the pane's `pane_id` and `tab_id` in its JSON, and `herdr agent list` shows them too.
+Read the [communication reference](../communication/references/communication.md); its identifier table defines terminal address, display name and ticket label. When comm `list` returns no peers, skip pane setup. Otherwise obtain my terminal address with comm `self` and label the tab `<N>` and lead pane `<key>` through comm `label <N> --name <key>`. If the agent rename is refused, report it and continue. Keep the terminal address for callbacks; both labels are display only. An unavailable identity is a setup error to reconcile before dispatch.
 
 #### 4. Leftovers, before entering
 
 `tk prep` already reports same-ticket worktrees/panes; inspect them for conflicts or unfinished work. It does not classify other tickets' PRs. List those manually here, before `EnterWorktree`; report only, without closing or removing anything:
 - `git -C <REPO> worktree list`. For each other registered ticket worktree under `.worktrees/<owner>/*`, check `gh pr list --repo <SLUG> --head <branch> --state all --json number,state`. Merged or closed means leftover; detached HEAD means a leftover candidate.
-- `herdr agent list`: codex panes in those merged worktrees.
+- comm `list`: terminal addresses, display names and activity in those merged worktrees, including shell peers.
 
 These operations run from the canonical checkout.
 
@@ -108,7 +103,7 @@ Read these fully. They define how the work is done, and skipping them is how ses
 
 If `LOCAL` exists, read it too: it holds earlier Mental Models. Create it inside the worktree when first needed.
 
-The codex references (`references/driving-codex.md`, `references/herdr-codex.md`) are read later, when the loop spawns codex; the loop says where. The review rule lives in `references/loop.md` itself (After code, step 1).
+The codex briefing policy (`references/driving-codex.md`) is read when the loop spawns codex; the loop also requires re-reading the communication reference introduced in step 3. The review rule lives in `references/loop.md` itself (After code, step 1).
 
 #### 7. Report and continue
 
@@ -116,7 +111,7 @@ Report in about five short lines, verdict first, using names rather than numbers
 - the ticket's goal in one sentence, and its status (now In Progress);
 - blockers (blocked-by that is not Done) and what it blocks;
 - what the comments already decided, and the open questions;
-- the worktree path, branch and base sha, the pane name and the tab label;
+- the worktree path, branch and base sha, my display name and the ticket label;
 - leftovers to close.
 
 Save the initial `LOCAL/resume.md` using [references/resume.md](references/resume.md#save-the-checkpoint), with phase `design` and the actual next action (including any blocker), and record the intake time with `<skill base directory>/scripts/tk design <KEY> --intake <UTC time>` (the route follows at step 1's end). Then, in the same turn, start `references/loop.md` "Before code" step 1 (my own investigation). Its first stop is the hidden-decisions poll. Stop after the report instead only when told "don't start yet", a blocked-by ticket is not Done, or a worktree conflict needs an answer.
@@ -147,13 +142,13 @@ Then the kind:
 
 #### 1. Prove it is finished
 
-If this session entered the worktree with `EnterWorktree`, leave it with `ExitWorktree`, `action: keep`. A `tk go` session started in the worktree has nothing to exit and stays there. Run `tk close` from wherever the session is: inside Herdr it ignores the caller's own pane and refuses any other non-codex pane in the tree. Keep the worktree intact until the checks below pass.
+If this session entered the worktree with `EnterWorktree`, leave it with `ExitWorktree`, `action: keep`. A `tk go` session started in the worktree has nothing to exit and stays there. Run `tk close` from wherever the session is: when the channel is available, it ignores the caller's own pane and refuses any other non-codex pane in the tree. Keep the worktree intact until the checks below pass.
 
 If any check fails, stop, report what failed, and change nothing: no texts, no cleanup, no status.
 
 **Code ticket:**
 - `gh pr list --repo <SLUG> --search <KEY> --state all --json number,state,headRefName,headRefOid,mergeCommit`: every PR for the ticket is MERGED and none is OPEN. Some tickets ship in several PRs. Record each PR number and merge sha.
-- `<skill base directory>/scripts/tk close <KEY> check`: require exit 0. This proves the registered worktree is clean (including untracked files), local HEAD exactly matches a merged ticket PR head (its branch or a `<key>-<suffix>` head such as a reopened PR), no ticket PR is open, local origin agrees with live origin, the merge is reachable on the default branch, and panes are safe when inside Herdr. Keep the ticket-wide PR list above for the record of PR numbers and merge shas: `close` matches PRs by head branch name, not by every mention. If origin is stale, fetch origin and rerun. If untracked files exist, list them and ask; never delete them silently.
+- `<skill base directory>/scripts/tk close <KEY> check`: require exit 0. This proves the registered worktree is clean (including untracked files), local HEAD exactly matches a merged ticket PR head (its branch or a `<key>-<suffix>` head such as a reopened PR), no ticket PR is open, local origin agrees with live origin, the merge is reachable on the default branch, and panes are safe when the channel is available. Keep the ticket-wide PR list above for the record of PR numbers and merge shas: `close` matches PRs by head branch name, not by every mention. If origin is stale, fetch origin and rerun. If untracked files exist, list them and ask; never delete them silently.
 - Inspect `<LOCAL>/state.json` → `tk.estimates` and any legacy `<LOCAL>/estimate-ids.md` against open rows in `~/.claude/agent-estimates.tsv`; step 4 closes them.
 
 **Decide ticket:**
@@ -187,9 +182,9 @@ Collect what was deferred, decided for later, or left out of scope. Look at the 
 Only after steps 1-4, from wherever the session is:
 1. Stop this session's background watchers for the ticket (TaskStop). For any in the checkpoint's `Watcher:` line from an earlier session, confirm it is no longer running.
 2. **Final band, before removal:** for a code ticket, run `<skill base directory>/scripts/tk step <KEY> implement done`, then the same for `reviews done` and `checks done --note <merge sha>`.
-3. Inside Herdr, read the codex pane (`herdr agent get codex-<N>`, `herdr agent read codex-<N>`). It must be idle/done, owned by this session, and have no running command. Otherwise stop and report; never close another session's or a human's pane. Outside Herdr, skip pane control.
-4. **Code ticket:** `<skill base directory>/scripts/tk close <KEY> apply`. Require exit 0. It repeats the proof, closes the idle codex pane when inside Herdr, removes the worktree without force, and deletes the proven branch. From a `tk go` session this removes the session's own cwd: run it last among shell steps; steps 6-7 need only Linear and the report. On exit 3, inspect what already happened, redo step 1's proof manually, then finish the remaining pane close / `git -C <REPO> worktree remove <worktree>` / `git -C <REPO> branch -D <branch>`; never force worktree removal.
-5. **Decide ticket:** `tk close` requires a merged PR, so after step 1's decide proof, close the verified pane when inside Herdr, `git -C <REPO> worktree remove <worktree>`, then `git -C <REPO> branch -D <branch>`. Stop on any refusal.
+3. When comm `list` returns no peers, or the checkpoint records no worker (`Codex: none`), skip pane control. Otherwise inspect the checkpoint's worker terminal address through comm and reconcile its worktree and assignment with that inventory. It must be idle/done, owned by this session, and have no running command. Otherwise stop and report; never close another session's or a human's pane.
+4. **Code ticket:** `<skill base directory>/scripts/tk close <KEY> apply`. Require exit 0. It repeats the proof, closes the idle codex pane when the channel is available, removes the worktree without force, and deletes the proven branch. From a `tk go` session this removes the session's own cwd: run it last among shell steps; steps 6-7 need only Linear and the report. On exit 3, inspect what already happened, redo step 1's proof manually, then finish the remaining comm `close` / `git -C <REPO> worktree remove <worktree>` / `git -C <REPO> branch -D <branch>`; never force worktree removal.
+5. **Decide ticket:** `tk close` requires a merged PR, so after step 1's decide proof, comm `close` the verified worker terminal address when the channel is available, `git -C <REPO> worktree remove <worktree>`, then `git -C <REPO> branch -D <branch>`. Stop on any refusal.
 
 Worktree removal deletes the ignored `LOCAL` folder, including briefs, answers and band state. Nothing is copied or moved to the canonical checkout.
 

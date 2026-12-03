@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -107,6 +108,30 @@ def ticket_setup(user_name="Owner Example"):
         tree = Path(info["worktree"])
         ctx.git("worktree", "add", "-b", f"{tree.parent.name}/team-7", str(tree), "main")
         yield root, tree
+
+
+class CommunicationBoundaryTests(unittest.TestCase):
+    def test_ticket_production_uses_the_channel(self):
+        native = re.compile(r"\b(?:HERDR|HC)_[A-Z0-9_]+\b|\b(?:herdr|hc)(?:[\"']|\s+(?:[a-z][\w-]*|--[\w-]+)\b)")
+
+        def violations(root):
+            return [str(path.relative_to(root)) for path in root.rglob("*")
+                    if path.is_file()
+                    and not any(part in {"fixtures", "__pycache__"} or part.startswith("test_")
+                                for part in path.relative_to(root).parts)
+                    and native.search(path.read_text())]
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = root / "scripts" / "tk"
+            script.parent.mkdir()
+            script.write_text('comm.inspect("herdr:opaque-address")\n')
+            self.assertEqual(violations(root), [])
+            script.write_text('subprocess.run(["herdr", "agent", "list"])\n')
+            self.assertEqual(violations(root), ["scripts/tk"])
+            script.write_text('subprocess.run(["hc", "ls"])\n')
+            self.assertEqual(violations(root), ["scripts/tk"])
+        self.assertEqual(violations(HERE.parent), [])
 
 
 class PRTests(unittest.TestCase):
