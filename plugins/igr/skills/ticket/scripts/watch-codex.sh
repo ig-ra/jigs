@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Watch a codex agent during an implementing run. Exits with one line when it
 # compacts, commits, stops, or its uncommitted source diff grows past a threshold.
-# Usage: watch-codex.sh <codex-name> <worktree> [max-diff-lines (default 1500)]
-NAME=${1:?codex agent name, e.g. codex-<N>}
+# Usage: watch-codex.sh <worker-address> <worktree> [max-diff-lines (default 1500)]
+ADDRESS=${1:?worker address from comm}
 WT=${2:?worktree path}
 MAX=${3:-1500}
-ctx_of() { herdr agent read "$NAME" 2>/dev/null | grep -o 'Context [0-9]*% left' | tail -1 | grep -o '[0-9]*'; }
+COMM=$(cd "$(dirname "$0")/../../communication/scripts" && pwd)/comm.py
+ctx_of() { printf '%s\n' "$observation" | grep -o '"context":[0-9][0-9]*' | cut -d: -f2; }
 PATHS=; for d in src scripts internal; do [ -d "$WT/$d" ] && PATHS="$PATHS $d"; done; PATHS=${PATHS:-.}
 diff_lines() { git -C "$WT" diff --numstat -- $PATHS | awk '{s+=$1+$2} END {print s+0}'; }
+observation=$(python3 "$COMM" inspect --to "$ADDRESS" 2>/dev/null) || observation=
 prev_ctx=$(ctx_of)
 prev_head=$(git -C "$WT" rev-parse HEAD)
 while true; do
   sleep 20
+  observation=$(python3 "$COMM" inspect --to "$ADDRESS" 2>/dev/null) || observation=
   ctx=$(ctx_of)
   head=$(git -C "$WT" rev-parse HEAD)
-  status=$(herdr agent get "$NAME" 2>/dev/null | grep -o '"agent_status":"[a-z]*"' | head -1 | cut -d'"' -f4)
+  status=$(printf '%s\n' "$observation" | grep -o '"status":"[a-z]*"' | head -1 | cut -d'"' -f4)
   lines=$(diff_lines)
   if [ -n "$ctx" ] && [ -n "$prev_ctx" ] && [ "$ctx" -gt $((prev_ctx + 15)) ]; then
     echo "COMPACTED: context ${prev_ctx}% -> ${ctx}% at $(date +%H:%M)"; exit 0
