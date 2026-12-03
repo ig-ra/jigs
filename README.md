@@ -7,6 +7,8 @@ codex-side artifacts and runtime-agnostic skills will join as they harden.
 
 ## What's here
 
+Ticket communication mechanics: [comm](plugins/igr/skills/communication/references/communication.md).
+
 ### The igr plugin — angle-driven dev methods
 
 The core idea: a generic "review this" pass plateaus after one or two findings. Directing a
