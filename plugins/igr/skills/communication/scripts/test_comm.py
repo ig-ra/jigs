@@ -567,6 +567,7 @@ class CommunicationTests(unittest.TestCase):
             with self.subTest(banner=banner):
                 fresh = f"Claude Code ~/…/{banner}\n\n❯ /clear\n\n❯ /context\n  ⎿ Context Usage\n"
                 self.assertTrue(live.handoff_complete(fresh, claim))
+                self.assertTrue(live.handoff_complete(fresh.replace("Context Usage", "Context\n  Usage"), claim))
                 for old in (claim, "comm-live-\n  y19bbpnl-A"):
                     self.assertFalse(live.handoff_complete(f"⏺ {old}\n\n" + fresh, claim))
                 self.assertFalse(live.handoff_complete(fresh.replace("Context Usage", ""), claim))

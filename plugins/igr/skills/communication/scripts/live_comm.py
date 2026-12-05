@@ -57,9 +57,10 @@ def screen_text(record):
 
 def handoff_complete(screen, old_sentinel):
     prompts = inputs(screen)
+    compact = re.sub(r"\s+", "", screen)
     return (len(prompts) >= 2 and all(matches_input(p, expected) for p, expected in zip(prompts, ("/clear", "/context")))
-            and "Context Usage" in screen.split("❯ /context", 1)[-1]
-            and old_sentinel not in re.sub(r"\s+", "", screen))
+            and "ContextUsage" in compact.split("❯/context", 1)[-1]
+            and old_sentinel not in compact)
 
 
 def cli(*args):
@@ -183,7 +184,8 @@ class Run:
         question.write_text(f"Ask exactly: {question_text}\nDo not write the answer file. End this turn and wait for my reply.")
         stopped = comm.send(worker, str(question), str(answer), timeout=120)
         screen = screen_text(self.view(worker))
-        if not (stopped["result"] == "STOPPED" and question_text in screen and not answer.exists()):
+        if not (stopped["result"] == "STOPPED"
+                and re.sub(r"\s+", "", question_text) in re.sub(r"\s+", "", screen) and not answer.exists()):
             raise AssertionError(json.dumps({"send": stopped, "screen": screen, "answer_exists": answer.exists()}))
         reply.write_text(f'The choice is {nonce}. Write only JSON {{"reply":"{nonce}"}} to the answer file; stop.')
         ready = comm.send(worker, str(reply), str(answer), timeout=120)
