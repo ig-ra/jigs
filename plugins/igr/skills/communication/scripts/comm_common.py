@@ -17,6 +17,13 @@ def brief(text: str, limit: int = 300) -> str:
     return clean[:limit] + ("…" if len(clean) > limit else "")
 
 
+def agent_flags(kind, model, effort, args):
+    flags = ["--model", model] if model else []
+    if effort:
+        flags += ["--effort", effort] if kind == "claude" else ["-c", f'model_reasoning_effort="{effort}"']
+    return [*flags, *args]
+
+
 def address(backend: str, scope: str, terminal: str) -> str:
     payload = json.dumps([scope, terminal], separators=(",", ":")).encode()
     return backend + ":" + base64.urlsafe_b64encode(payload).decode()

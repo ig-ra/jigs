@@ -25,7 +25,7 @@ IDLE_GRACE = 30
 
 # tk loads this file by path; canonical and symlink entries need the same siblings.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from comm_common import CommError, brief, address as encode_address, endpoint as decode_address
+from comm_common import CommError, brief, agent_flags, address as encode_address, endpoint as decode_address
 import comm_hc
 
 
@@ -142,10 +142,7 @@ def start(to: str, name: str, *, kind: str = "codex", model: str | None = None,
     if to.startswith("hc:"):
         return comm_hc.start(to, name, kind=kind, model=model, effort=effort, args=args)
     scope, pane = _resolve(to)
-    native = ["--model", model] if model else []
-    if effort:
-        native += ["--effort", effort] if kind == "claude" else ["-c", f'model_reasoning_effort="{effort}"']
-    native += list(args)
+    native = agent_flags(kind, model, effort, args)
     command = ["agent", "start", name, "--kind", kind, "--pane", pane["pane_id"]]
     command += ["--", *native] if native else []
     deadline = time.monotonic() + 10

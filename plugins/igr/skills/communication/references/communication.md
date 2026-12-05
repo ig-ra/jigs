@@ -87,7 +87,7 @@ The five delivery rules:
 2. Without a fresh answer, STOPPED requires 30 continuous idle/done seconds and two observations. Working/unknown resets grace; blocked stops immediately without input. Default interval: 2 seconds.
 3. Initial post-delivery wait is capped at 10 seconds; hc first waits for the person's draft without a local subprocess deadline. Structured native timeout continues observation, never a second prompt. Local subprocess timeout/other errors fail. Overall default: 1800 seconds.
 4. Send/notify submit one native message argument using fixed argv. Spaces, dollars and backticks in paths stay literal data.
-5. Notify resolves a live Claude recipient, refuses blocked input and records only successful submissions. Dedupe covers file/content, actual connection/pane/session and ready/evidence message; distinct claims remain distinct. Locked atomic receipts: $TMPDIR/igr-ticket/ping-receipts.json (fallback /tmp).
+5. Notify resolves a live Claude recipient, refuses blocked input and records only successful submissions. Dedupe covers file/content, actual connection/pane/session and ready/evidence message; distinct claims remain distinct. hc exception: without a conversation ID, dedupe is terminal-scoped; the same file/content/message to the same hc terminal stays ALREADY_SENT across /clear. Locked atomic receipts: $TMPDIR/igr-ticket/ping-receipts.json (fallback /tmp).
 
 ALREADY_SENT may reflect an old successful receipt even if currently blocked;
 it proves neither current delivery nor reading. Submission alone proves neither
@@ -115,7 +115,7 @@ lead address to the same active assignment. Old addresses never forward.
 - Worker reset: signal `/clear`, verify reset, then send continuation; arm watcher afterwards. Codex owns compaction; no interrupt/swap operation.
 - Effort: signal `/model`, inspect selector and use authorized answer; preserve existing inputs, verify actual result.
 - Conversation resume: inspect saved session and verified shell, then signal `codex resume ID`; never `--last`. Inspect startup; record a replacement explicitly.
-- Self-handoff: save checkpoint, stop only owned watchers; separately signal self `/clear`, then `/igr:ticket resume KEY /absolute/worktree`; end turn, no sleep/self-wait. Fresh conversation must receive the slash resume in order, reconcile real approval/checkpoint and continue without repeating handoff. Worker assignment continues; resumed lead rearms once. Plain-text resume ordering is unproven/known broken; human type-clear-and-resume fallback remains. Live item 15 checks slash-command ordering per backend; full resume belongs to IGR-37.
+- Self-handoff: save checkpoint, stop only owned watchers; separately signal self `/clear`, then `/igr:ticket resume KEY /absolute/worktree`; end turn, no sleep/self-wait. Fresh conversation must receive the slash resume in order, reconcile real approval/checkpoint and continue without repeating handoff. Worker assignment continues; resumed lead rearms once. Plain-text resume ordering is unproven/known broken; human type-clear-and-resume fallback remains. IGR-45 must prove hc's recipe independently.
 
 ## Post-merge notify authorization gate
 

@@ -6,7 +6,7 @@ import re
 import shlex
 import subprocess
 
-from comm_common import CommError, brief, address, endpoint
+from comm_common import CommError, brief, agent_flags, address, endpoint
 
 
 def _hc(args: list[str], scope: str, timeout: float | None = 45):
@@ -35,9 +35,15 @@ def _scope() -> str:
 
 def _resolve(to: str):
     scope, terminal = endpoint(to, "hc")
-    native = _hc(["get", terminal], scope)
+    lost = "address has no unique live terminal; inspect the saved session"
+    try:
+        native = _hc(["get", terminal], scope)
+    except CommError as e:
+        if e.source_code != "not_found":
+            raise
+        raise CommError(lost, 1, e.source_code) from e
     if native["state"] != "live":
-        raise CommError("address has no live terminal; inspect the saved session", 1)
+        raise CommError(lost, 1)
     return scope, native
 
 
@@ -52,10 +58,13 @@ def _record(native, scope):
             "cwd": fg.get("cwd") or native.get("cwd") or "/"}
 
 
+def _self():
+    return _resolve(address("hc", _scope(), os.environ["HC_TERMINAL_ID"]))
+
+
 def self_address():
-    own = address("hc", _scope(), os.environ["HC_TERMINAL_ID"])
-    _resolve(own)
-    return own
+    scope, native = _self()
+    return address("hc", scope, native["address"])
 
 
 def list_peers():
@@ -120,7 +129,7 @@ def _split(scope, lead, placement, argv):
 
 
 def reserve(cwd, placement):
-    scope, caller = _resolve(self_address())
+    scope, caller = _self()
     _, lead = _view(_views(scope), caller["address"])
     previous = _app(["status"], scope)["focused_pane"]
     if not previous:
@@ -146,11 +155,7 @@ def reserve(cwd, placement):
 
 def start(to, name, *, kind, model, effort, args):
     argv = [kind, "--no-daemon"] if kind == "codex" else [kind]
-    if model:
-        argv += ["--model", model]
-    if effort:
-        argv += ["--effort", effort] if kind == "claude" else ["-c", f'model_reasoning_effort="{effort}"']
-    argv += list(args)
+    argv += agent_flags(kind, model, effort, args)
     try:
         scope, native = _resolve(to)
         _hc(["label", native["address"], f"comm.name={name}"], scope)
@@ -165,19 +170,11 @@ def start(to, name, *, kind, model, effort, args):
         return {"result": "STOPPED", "reason": str(e), "address": to}
 
 
-def _close_view(scope, terminal):
-    matches = [view for _, view in _views(scope) if view["terminal"] == terminal]
-    if matches:
-        _app(["do", "pane.close", "--pane", matches[0]["pane"]], scope)
-    else:
-        _hc(["kill", terminal], scope)
-
-
 def close(to):
     scope, terminal = endpoint(to, "hc")
     native = _hc(["get", terminal], scope)
     if native["state"] == "live":
-        _close_view(scope, terminal)
+        _hc(["kill", terminal], scope)
     _hc(["rm", terminal], scope)
     return {"result": "CLOSED", "address": to}
 

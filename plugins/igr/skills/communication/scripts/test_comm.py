@@ -200,6 +200,7 @@ class CommunicationTests(unittest.TestCase):
         self.assertEqual(json.loads(split[-1]), ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", str(Path(folder).resolve()), "env", "-u", "ENV", "/bin/sh", "-i"])
         self.assertEqual(app.call_args.args, (["do", "pane.focus", "--pane", "previous"], HC_SCOPE))
         commands = [c.args[0] for c in hc.call_args_list]
+        self.assertEqual(commands.count(["get", "t2"]), 1)
         self.assertIn(["keep", "t3", "--off"], commands)
         launched = next(c for c in commands if c[0] == "send")
         self.assertEqual(shlex.split(launched[-1]), ["exec", "codex", "--no-daemon", "--model", "latest-luna", "-c", 'model_reasoning_effort="low"', "--sandbox", "workspace-write"])
@@ -239,16 +240,16 @@ class CommunicationTests(unittest.TestCase):
             self.assertTrue(all(c.args[0] == ["ls"] for c in app.call_args_list))
             self.assertTrue(all(c.args[0][0] == "get" for c in hc.call_args_list))
 
-    def test_hc_close_reaps_after_app_close_and_handles_headless_or_finished(self):
-        for state, visible in (("live", True), ("live", False), ("finished", False)):
-            with self.subTest(state=state, visible=visible), \
-                    patch.object(comm.comm_hc, "_app", return_value=APP_VIEWS if visible else {"spaces": []}) as app, \
-                    patch.object(comm.comm_hc, "_hc", return_value={**NATIVE, "state": state}) as hc:
+    def test_hc_close_kills_and_reaps_without_app_or_removes_finished(self):
+        finished = {**NATIVE, "state": "finished"}
+        for state in ("live", "finished"):
+            responses = [NATIVE, finished, {}] if state == "live" else [finished, {}]
+            with self.subTest(state=state), \
+                    patch.object(comm.comm_hc, "_app", side_effect=comm.CommError("no app socket")), \
+                    patch.object(comm.comm_hc, "_hc", side_effect=responses) as hc:
                 self.assertEqual(comm.close(HC_TARGET), {"result": "CLOSED", "address": HC_TARGET})
-            expected = [["get", "t2"]] + ([["kill", "t2"]] if state == "live" and not visible else []) + [["rm", "t2"]]
+            expected = [["get", "t2"]] + ([["kill", "t2"]] if state == "live" else []) + [["rm", "t2"]]
             self.assertEqual([c.args[0] for c in hc.call_args_list], expected)
-            if visible:
-                self.assertEqual(app.call_args.args, (["do", "pane.close", "--pane", "lead"], HC_SCOPE))
 
     def test_inventory_keeps_latest_pane_state_and_normalizes_sessions(self):
         own = {"pane_id": "w1:p1", "terminal_id": "term-self", "agent_session": None}
@@ -280,9 +281,16 @@ class CommunicationTests(unittest.TestCase):
         self.assertEqual((worker["address"], worker["current"], worker["name"], worker["session"], worker["cwd"]),
                          (HC_TARGET, True, "codex-45", None, "/ticket"))
         self.assertEqual((inspected["kind"], inspected["status"], inspected["context"]), ("codex", "working", 74))
-        with patch.object(comm.comm_hc, "_hc", return_value={**NATIVE, "state": "finished"}):
-            with self.assertRaisesRegex(comm.CommError, "no live terminal"):
+        for lost in ({**NATIVE, "state": "finished"}, comm.CommError("hc: no terminal t2", 1, "not_found")):
+            with self.subTest(lost=lost), patch.object(comm.comm_hc, "_hc", side_effect=[lost]):
+                with self.assertRaisesRegex(comm.CommError, "address has no unique live terminal; inspect the saved session") as error:
+                    comm.inspect(HC_TARGET)
+            self.assertEqual(error.exception.code, 1)
+        unavailable = comm.CommError("hc: unavailable", 3, "unavailable")
+        with patch.object(comm.comm_hc, "_hc", side_effect=unavailable):
+            with self.assertRaises(comm.CommError) as error:
                 comm.inspect(HC_TARGET)
+        self.assertIs(error.exception, unavailable)
 
     def test_python_bootstrap_keeps_cheap_start_arguments(self):
         with tempfile.TemporaryDirectory() as folder, \
