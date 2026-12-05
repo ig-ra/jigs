@@ -108,7 +108,10 @@ def list_peers() -> list[JSON]:
 
 
 def label(value: str, to: str | None = None, name: str | None = None) -> JSON:
-    scope, pane = _resolve(to or self_address())
+    to = to or self_address()
+    if to.startswith("hc:"):
+        return comm_hc.label(value, to, name)
+    scope, pane = _resolve(to)
     tab = _herdr(["tab", "get", pane["tab_id"]], scope)["tab"].get("label") or ""
     if not tab or tab.isdigit():  # empty, Herdr's default number or a ticket number; keep a human's label
         _herdr(["tab", "rename", pane["tab_id"], value], scope)
@@ -123,6 +126,8 @@ def reserve(cwd: Path, placement: str = "right") -> JSON:
     cwd = cwd.resolve()
     if not cwd.is_dir() or placement not in {"right", "down"}:
         raise CommError("reserve needs an existing directory and right/down placement", 2)
+    if os.environ.get("HC_TERMINAL_ID"):
+        return comm_hc.reserve(cwd, placement)
     scope, caller = _resolve(self_address())
     pane = _herdr(["pane", "split", "--pane", caller["pane_id"], "--direction", placement,
                    "--cwd", str(cwd), "--no-focus"], scope)["pane"]
@@ -134,6 +139,8 @@ def start(to: str, name: str, *, kind: str = "codex", model: str | None = None,
     """Start a reserved pane for public spawn or the live conformance run."""
     if kind not in {"codex", "claude"} or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name):
         raise CommError("start needs a supported kind and valid agent name", 2)
+    if to.startswith("hc:"):
+        return comm_hc.start(to, name, kind=kind, model=model, effort=effort, args=args)
     scope, pane = _resolve(to)
     native = ["--model", model] if model else []
     if effort:
@@ -166,10 +173,13 @@ def start(to: str, name: str, *, kind: str = "codex", model: str | None = None,
 def spawn(cwd: Path, name: str, placement: str = "right") -> JSON:
     if not re.fullmatch(r"codex-[0-9]+", name):
         raise CommError("spawn needs a codex-<N> name", 2)
-    return start(reserve(cwd, placement)["address"], name)
+    reserved = reserve(cwd, placement)
+    return start(reserved["address"], name) if reserved["result"] == "RESERVED" else reserved
 
 
 def close(to: str) -> JSON:
+    if to.startswith("hc:"):
+        return comm_hc.close(to)
     scope, pane = _resolve(to)
     _herdr(["pane", "close", pane["pane_id"]], scope)
     return {"result": "CLOSED", "address": to}

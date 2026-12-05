@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 
 from comm_common import CommError, brief, address, endpoint
@@ -73,3 +74,109 @@ def inspect(to, lines=80):
         return {**record, "screen": None, "context": None, "screen_error": str(e)}
     contexts = re.findall(r"Context ([0-9]+)% left", screen)
     return {**record, "screen": screen, "context": int(contexts[-1]) if contexts else None}
+
+
+def _app(args, scope):
+    try:
+        p = subprocess.run(["herdr-app", *args], env={**os.environ, "HC_SOCKET": scope},
+                           capture_output=True, text=True, timeout=45)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CommError(f"herdr-app: {brief(str(e))}") from e
+    if p.returncode:
+        raise CommError(f"herdr-app: {brief(p.stderr or p.stdout)}")
+    return json.loads(p.stdout)
+
+
+def _views(scope):
+    try:
+        spaces = _app(["ls"], scope)["spaces"]
+    except CommError as e:
+        raise CommError(f"Herdr app window not open; open it and retry ({e})") from e
+    return [(tab, view) for space in spaces for tab in space["tabs"] for view in tab["terminals"]]
+
+
+def _view(views, terminal):
+    matches = [(tab, view) for tab, view in views if view["terminal"] == terminal]
+    if len(matches) != 1:
+        raise CommError("terminal has no unique Herdr app pane", 1)
+    return matches[0]
+
+
+def label(value, to, name=None):
+    scope, native = _resolve(to)
+    tab, _ = _view(_views(scope), native["address"])
+    shown = tab.get("name") or ""
+    if not shown or shown.isdigit():
+        _app(["do", "tab.rename", "--id", tab["id"], "--name", value], scope)
+        shown = value
+    if name is not None:
+        _hc(["label", native["address"], f"comm.name={name}"], scope)
+    return {"result": "LABELED", "address": to, "tab": shown}
+
+
+def _split(scope, lead, placement, argv):
+    return _app(["do", "pane.split", "--direction", placement, "--pane", lead,
+                 "--argv", json.dumps(argv)], scope)
+
+
+def reserve(cwd, placement):
+    scope, caller = _resolve(self_address())
+    _, lead = _view(_views(scope), caller["address"])
+    previous = _app(["status"], scope)["focused_pane"]
+    if not previous:
+        raise CommError("Herdr app has no focused pane to restore", 1)
+    argv = ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", str(cwd),
+            "env", "-u", "ENV", "/bin/sh", "-i"]
+    created = None
+    try:
+        try:
+            created = _split(scope, lead["pane"], placement, argv)
+            _hc(["keep", created["terminal"], "--off"], scope)
+        finally:
+            _app(["do", "pane.focus", "--pane", previous], scope)
+        to = address("hc", scope, created["terminal"])
+        _, native = _resolve(to)
+        return {"result": "RESERVED", **_record(native, scope)}
+    except CommError as e:
+        if created is None:
+            raise
+        return {"result": "STOPPED", "reason": str(e),
+                "address": address("hc", scope, created["terminal"])}
+
+
+def start(to, name, *, kind, model, effort, args):
+    scope, native = _resolve(to)
+    argv = [kind, "--no-daemon"] if kind == "codex" else [kind]
+    if model:
+        argv += ["--model", model]
+    if effort:
+        argv += ["--effort", effort] if kind == "claude" else ["-c", f'model_reasoning_effort="{effort}"']
+    argv += list(args)
+    try:
+        _hc(["label", native["address"], f"comm.name={name}"], scope)
+        _hc(["send", native["address"], "exec " + shlex.join(argv)], scope, timeout=None)
+        observed = _hc(["wait", native["address"], "--timeout", "45"], scope, timeout=47)
+        _, native = _resolve(to)
+        record = _record(native, scope)
+        if observed["reason"] == "timeout" or record["status"] not in {"idle", "done"} or record["kind"] != kind:
+            return {"result": "STOPPED", "reason": "agent not ready; inspect the same worker", **record}
+        return {"result": "SPAWNED", **record}
+    except CommError as e:
+        return {"result": "STOPPED", "reason": str(e), "address": to}
+
+
+def _close_view(scope, terminal):
+    matches = [view for _, view in _views(scope) if view["terminal"] == terminal]
+    if matches:
+        _app(["do", "pane.close", "--pane", matches[0]["pane"]], scope)
+    else:
+        _hc(["kill", terminal], scope)
+
+
+def close(to):
+    scope, terminal = endpoint(to, "hc")
+    native = _hc(["get", terminal], scope)
+    if native["state"] == "live":
+        _close_view(scope, terminal)
+    _hc(["rm", terminal], scope)
+    return {"result": "CLOSED", "address": to}

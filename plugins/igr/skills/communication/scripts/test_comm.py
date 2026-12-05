@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -33,6 +34,9 @@ HC_TARGET = comm.encode_address("hc", HC_SCOPE, "t2")
 NATIVE = {"address": "t2", "state": "live", "name": "original", "labels": {"comm.name": "codex-45"},
           "status": {"app": "codex", "state": "working"}, "cwd": "/old",
           "foreground": {"cwd": "/ticket", "argv": ["codex", "--no-daemon"]}}
+
+APP_VIEWS = {"spaces": [{"tabs": [{"id": "tab", "name": "notes", "terminals": [
+    {"terminal": "t2", "pane": "lead"}, {"terminal": "t9", "pane": "last"}]}]}]}
 
 
 class FakeClock:
@@ -111,6 +115,12 @@ class CommunicationTests(unittest.TestCase):
             self.assertEqual(renames, tab_rename + [(["agent", "rename", PANE["pane_id"], "team-7"], SCOPE)])
             self.assertEqual(json.loads(out.getvalue()), {"result": "LABELED", "address": TARGET, "tab": shown})
 
+        with patch.object(comm.comm_hc, "_hc", return_value=NATIVE) as hc, \
+                patch.object(comm.comm_hc, "_app", return_value=APP_VIEWS) as app:
+            self.assertEqual(comm.label("45", HC_TARGET, "new-name")["tab"], "notes")
+        app.assert_called_once_with(["ls"], HC_SCOPE)
+        self.assertEqual(hc.call_args.args, (["label", "t2", "comm.name=new-name"], HC_SCOPE))
+
     def test_blocked_startup_returns_address_and_inspects_visible_dialog(self):
         for placement_args, direction in (([], "right"), (["--placement", "down"], "down")):
             with self.subTest(placement=direction), tempfile.TemporaryDirectory() as folder:
@@ -173,6 +183,56 @@ class CommunicationTests(unittest.TestCase):
             with self.assertRaises(comm.CommError):
                 comm.answer(TARGET, "1")
             api.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_app", side_effect=[APP_VIEWS, {"focused_pane": "previous"},
+                    {"terminal": "t3", "pane": "worker"}, {"ok": True}]) as app, \
+                patch.object(comm.comm_hc, "_hc", side_effect=lambda cmd, *a, **kw:
+                    ({"reason": "status"} if cmd[0] == "wait" else {**NATIVE,
+                     "address": cmd[1], "status": {"app": "codex", "state": "blocked"}})) as hc:
+            reserved = comm.reserve(Path(folder), "down")
+            result = comm.start(reserved["address"], "codex-45", model="latest-luna", effort="low", args=("--sandbox", "workspace-write"))
+        self.assertEqual((result["result"], result["address"], result["status"]), ("STOPPED", reserved["address"], "blocked"))
+        split = app.call_args_list[2].args[0]
+        self.assertEqual(split[:6], ["do", "pane.split", "--direction", "down", "--pane", "lead"])
+        self.assertEqual(json.loads(split[-1]), ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", str(Path(folder).resolve()), "env", "-u", "ENV", "/bin/sh", "-i"])
+        self.assertEqual(app.call_args.args, (["do", "pane.focus", "--pane", "previous"], HC_SCOPE))
+        commands = [c.args[0] for c in hc.call_args_list]
+        self.assertIn(["keep", "t3", "--off"], commands)
+        launched = next(c for c in commands if c[0] == "send")
+        self.assertEqual(shlex.split(launched[2]), ["exec", "codex", "--no-daemon", "--model", "latest-luna", "-c", 'model_reasoning_effort="low"', "--sandbox", "workspace-write"])
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", return_value=NATIVE), \
+                patch.object(comm.comm_hc, "_app", side_effect=[APP_VIEWS, {"focused_pane": "previous"},
+                    {"terminal": "t3", "pane": "worker"}, comm.CommError("focus failed")]):
+            result = comm.spawn(Path(folder), "codex-45")
+        self.assertEqual((result["result"], result["address"], result["reason"]),
+                         ("STOPPED", comm.encode_address("hc", HC_SCOPE, "t3"), "focus failed"))
+
+    def test_hc_closed_window_refuses_before_creation_or_labelling(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", return_value=NATIVE) as hc, \
+                patch.object(comm.comm_hc, "_app", side_effect=comm.CommError("no app socket")) as app:
+            for action in (lambda: comm.spawn(Path(folder), "codex-45"), lambda: comm.label("45", HC_TARGET, "new")):
+                with self.assertRaisesRegex(comm.CommError, "Herdr app window not open; open it and retry"):
+                    action()
+            self.assertTrue(all(c.args[0] == ["ls"] for c in app.call_args_list))
+            self.assertTrue(all(c.args[0][0] == "get" for c in hc.call_args_list))
+
+    def test_hc_close_reaps_after_app_close_and_handles_headless_or_finished(self):
+        for state, visible in (("live", True), ("live", False), ("finished", False)):
+            with self.subTest(state=state, visible=visible), \
+                    patch.object(comm.comm_hc, "_app", return_value=APP_VIEWS if visible else {"spaces": []}) as app, \
+                    patch.object(comm.comm_hc, "_hc", return_value={**NATIVE, "state": state}) as hc:
+                self.assertEqual(comm.close(HC_TARGET), {"result": "CLOSED", "address": HC_TARGET})
+            expected = [["get", "t2"]] + ([["kill", "t2"]] if state == "live" and not visible else []) + [["rm", "t2"]]
+            self.assertEqual([c.args[0] for c in hc.call_args_list], expected)
+            if visible:
+                self.assertEqual(app.call_args.args, (["do", "pane.close", "--pane", "lead"], HC_SCOPE))
 
     def test_inventory_keeps_latest_pane_state_and_normalizes_sessions(self):
         own = {"pane_id": "w1:p1", "terminal_id": "term-self", "agent_session": None}
