@@ -185,19 +185,41 @@ class CommunicationTests(unittest.TestCase):
                 comm.answer(TARGET, "1")
             api.assert_not_called()
 
+        started = False
+        worker_cwd = "/launch"
+        def app_reply(command, *args):
+            nonlocal worker_cwd
+            if command == ["ls"]:
+                return APP_VIEWS
+            if command == ["status"]:
+                return {"focused_pane": "previous"}
+            if command[:2] == ["do", "terminal.open"]:
+                worker_cwd = command[command.index("--folder") + 1]
+                return {"terminal": "t3", "pane": "worker"}
+            return {"ok": True}
+        def hc_reply(command, *args, **kwargs):
+            nonlocal started
+            if command == ["get", "t2"]:
+                return NATIVE
+            if command[0] == "get":
+                return {**NATIVE, "address": "t3", "cwd": worker_cwd, "foreground": None,
+                        "status": {"app": "codex", "state": "blocked"} if started else None}
+            if command[0] == "send":
+                started = True
+            return {"reason": "status"} if command[0] == "wait" else {}
         with tempfile.TemporaryDirectory() as folder, \
                 patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
-                patch.object(comm.comm_hc, "_app", side_effect=[APP_VIEWS, {"focused_pane": "previous"},
-                    {"terminal": "t3", "pane": "worker"}, {"ok": True}]) as app, \
-                patch.object(comm.comm_hc, "_hc", side_effect=lambda cmd, *a, **kw:
-                    ({"reason": "status"} if cmd[0] == "wait" else {**NATIVE,
-                     "address": cmd[1], "status": {"app": "codex", "state": "blocked"}})) as hc:
+                patch.object(comm.comm_hc, "_app", side_effect=app_reply) as app, \
+                patch.object(comm.comm_hc, "_hc", side_effect=hc_reply) as hc:
             reserved = comm.reserve(Path(folder), "down")
+            self.assertEqual((reserved["kind"], reserved["session"], reserved["cwd"]),
+                             (None, None, str(Path(folder).resolve())))
             result = comm.start(reserved["address"], "codex-45", model="latest-luna", effort="low", args=("--sandbox", "workspace-write"))
         self.assertEqual((result["result"], result["address"], result["status"]), ("STOPPED", reserved["address"], "blocked"))
-        split = app.call_args_list[2].args[0]
-        self.assertEqual(split[:6], ["do", "pane.split", "--direction", "down", "--pane", "lead"])
-        self.assertEqual(json.loads(split[-1]), ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", str(Path(folder).resolve()), "env", "-u", "ENV", "/bin/sh", "-i"])
+        self.assertEqual(app.call_args_list[2].args, (["do", "pane.focus", "--pane", "lead"], HC_SCOPE))
+        split = app.call_args_list[3].args[0]
+        self.assertEqual(split[:6], ["do", "terminal.open", "--place", "down", "--folder", str(Path(folder).resolve())])
+        self.assertEqual(json.loads(split[-1]), ["env", "-u", "ENV", "/bin/sh", "-i"])
         self.assertEqual(app.call_args.args, (["do", "pane.focus", "--pane", "previous"], HC_SCOPE))
         commands = [c.args[0] for c in hc.call_args_list]
         self.assertEqual(commands.count(["get", "t2"]), 1)
@@ -209,7 +231,7 @@ class CommunicationTests(unittest.TestCase):
                 patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
                 patch.object(comm.comm_hc, "_hc", return_value=NATIVE), \
                 patch.object(comm.comm_hc, "_app", side_effect=[APP_VIEWS, {"focused_pane": "previous"},
-                    {"terminal": "t3", "pane": "worker"}, comm.CommError("focus failed")]):
+                    {"ok": True}, {"terminal": "t3", "pane": "worker"}, comm.CommError("focus failed")]):
             result = comm.spawn(Path(folder), "codex-45")
         self.assertEqual((result["result"], result["address"], result["reason"]),
                          ("STOPPED", comm.encode_address("hc", HC_SCOPE, "t3"), "focus failed"))

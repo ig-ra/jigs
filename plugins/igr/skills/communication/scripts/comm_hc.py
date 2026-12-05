@@ -125,8 +125,9 @@ def label(value, to, name=None):
     return {"result": "LABELED", "address": to, "tab": shown}
 
 
-def _split(scope, lead, placement, argv):
-    return _app(["do", "pane.split", "--direction", placement, "--pane", lead,
+def _split(scope, lead, placement, argv, cwd):
+    _app(["do", "pane.focus", "--pane", lead], scope)
+    return _app(["do", "terminal.open", "--place", placement, "--folder", str(cwd),
                  "--argv", json.dumps(argv)], scope)
 
 
@@ -136,12 +137,11 @@ def reserve(cwd, placement):
     previous = _app(["status"], scope)["focused_pane"]
     if not previous:
         raise CommError("Herdr app has no focused pane to restore", 1)
-    argv = ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", str(cwd),
-            "env", "-u", "ENV", "/bin/sh", "-i"]
+    argv = ["env", "-u", "ENV", "/bin/sh", "-i"]
     created = None
     try:
         try:
-            created = _split(scope, lead["pane"], placement, argv)
+            created = _split(scope, lead["pane"], placement, argv, cwd)
             _hc(["keep", created["terminal"], "--off"], scope)
         finally:
             _app(["do", "pane.focus", "--pane", previous], scope)
