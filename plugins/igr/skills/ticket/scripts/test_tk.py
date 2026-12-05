@@ -19,6 +19,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+
+def setUpModule():
+    identity = patch.dict(os.environ, {"HC_TERMINAL_ID": ""})
+    identity.start()
+    unittest.addModuleCleanup(identity.stop)
+
+
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_loader("tk", importlib.machinery.SourceFileLoader("tk", str(HERE / "tk")))
 tk = importlib.util.module_from_spec(SPEC)
