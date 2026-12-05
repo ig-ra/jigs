@@ -206,6 +206,8 @@ def inspect(to: str, lines: int = 80) -> JSON:
 
 
 def signal(to: str, message: str) -> JSON:
+    if to.startswith("hc:"):
+        return comm_hc.signal(to, message)
     scope, pane = _resolve(to)
     command = ["agent", "prompt"] if pane.get("agent") else ["pane", "run"]
     _herdr([*command, pane["pane_id"], message], scope)
@@ -213,6 +215,8 @@ def signal(to: str, message: str) -> JSON:
 
 
 def wait(to: str, timeout: float = 1800) -> JSON:
+    if to.startswith("hc:"):
+        return comm_hc.wait(to, timeout)
     scope, pane = _resolve(to)
     try:
         agent = _herdr(["agent", "wait", pane["pane_id"], "--timeout", str(int(timeout * 1000))],
@@ -226,6 +230,8 @@ def wait(to: str, timeout: float = 1800) -> JSON:
 
 
 def answer(to: str, text: str) -> JSON:
+    if to.startswith("hc:"):
+        return comm_hc.answer(to, text)
     scope, pane = _resolve(to)
     if pane.get("agent_status") not in ("blocked", "idle"):
         raise CommError("recipient is not blocked or idle; inspect first", 1)
@@ -273,18 +279,28 @@ def notify(to: str, file: str, claim: str | None = None) -> JSON:
     message = f"evidence {claim} in {path}" if claim is not None else f"{path} ready"
     receipts = temp_root() / "ping-receipts.json"
     with locked(receipts.with_suffix(".lock")):
-        scope, pane = _resolve(to)
-        agent = _herdr(["agent", "get", pane["pane_id"]], scope)["agent"]
-        if agent.get("agent") != "claude":
+        if to.startswith("hc:"):
+            scope, native = comm_hc._resolve(to)
+            record = comm_hc._record(native, scope)
+            kind, state = record["kind"], record["status"]
+            identity = ["hc", scope, native["address"], record["session"]]
+        else:
+            scope, pane = _resolve(to)
+            agent = _herdr(["agent", "get", pane["pane_id"]], scope)["agent"]
+            kind, state = agent.get("agent"), agent["agent_status"]
+            identity = [scope, agent["pane_id"], agent.get("agent_session")]
+        if kind != "claude":
             raise CommError("notify recipient is not Claude", 1)
-        identity = [scope, agent["pane_id"], agent.get("agent_session")]
         digest = hashlib.sha256(json.dumps([str(path), body, identity, message]).encode()).hexdigest()
         saved = json.loads(receipts.read_text()) if receipts.exists() else {}
         if digest in saved:
             return {"result": "ALREADY_SENT", "file": str(path)}
-        if agent["agent_status"] == "blocked":
+        if state == "blocked":
             return {"result": "STOPPED", "reason": "blocked"}
-        _herdr(["agent", "prompt", agent["pane_id"], message], scope)
+        if to.startswith("hc:"):
+            comm_hc._send(to, message)
+        else:
+            _herdr(["agent", "prompt", agent["pane_id"], message], scope)
         saved[digest] = time.time()
         atomic_json(receipts, saved)
     return {"result": "SENT", "file": str(path), "to": to}
@@ -303,11 +319,14 @@ def send(to: str, brief: str, answer: str, timeout: float = 1800, interval: floa
     before = fingerprint(answer)
     deadline = time.monotonic() + timeout
     try:
-        scope, pane = _resolve(to)
-        _herdr(["agent", "prompt", pane["pane_id"],
-               f"Read and follow {source}; write your answer to {answer}",
-               "--wait", "--timeout", str(max(1, int(min(timeout, 10) * 1000)))],
-               scope, timeout=min(timeout, 10) + 2)
+        if to.startswith("hc:"):
+            comm_hc._send(to, f"Read and follow {source}; write your answer to {answer}", wait_timeout=timeout)
+        else:
+            scope, pane = _resolve(to)
+            _herdr(["agent", "prompt", pane["pane_id"],
+                   f"Read and follow {source}; write your answer to {answer}",
+                   "--wait", "--timeout", str(max(1, int(min(timeout, 10) * 1000)))],
+                   scope, timeout=min(timeout, 10) + 2)
     except CommError as e:
         # A settled-state timeout can follow successful delivery. Never send twice.
         if e.source_code != "timeout":
@@ -316,11 +335,15 @@ def send(to: str, brief: str, answer: str, timeout: float = 1800, interval: floa
     idle_since = None
     while True:
         try:
-            scope, pane = _resolve(to)
-            agent = _herdr(["agent", "get", pane["pane_id"]], scope)["agent"]
+            if to.startswith("hc:"):
+                scope, native = comm_hc._resolve(to)
+                state = comm_hc._record(native, scope)["status"]
+            else:
+                scope, pane = _resolve(to)
+                agent = _herdr(["agent", "get", pane["pane_id"]], scope)["agent"]
+                state = agent["agent_status"]
         except CommError as e:
             return {"result": "STOPPED", "reason": str(e)}
-        state = agent["agent_status"]
         if state == "blocked":
             return {"result": "STOPPED", "reason": "blocked"}
         now = time.monotonic()

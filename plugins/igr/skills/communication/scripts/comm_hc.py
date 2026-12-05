@@ -11,7 +11,7 @@ from comm_common import CommError, brief, address, endpoint
 
 def _hc(args: list[str], scope: str, timeout: float | None = 45):
     try:
-        p = subprocess.run(["hc", *args, "--json"], env={**os.environ, "HC_SOCKET": scope},
+        p = subprocess.run(["hc", args[0], "--json", *args[1:]], env={**os.environ, "HC_SOCKET": scope},
                            capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise CommError(f"hc: {brief(str(e))}") from e
@@ -154,7 +154,7 @@ def start(to, name, *, kind, model, effort, args):
     argv += list(args)
     try:
         _hc(["label", native["address"], f"comm.name={name}"], scope)
-        _hc(["send", native["address"], "exec " + shlex.join(argv)], scope, timeout=None)
+        _send(to, "exec " + shlex.join(argv))
         observed = _hc(["wait", native["address"], "--timeout", "45"], scope, timeout=47)
         _, native = _resolve(to)
         record = _record(native, scope)
@@ -180,3 +180,35 @@ def close(to):
         _close_view(scope, terminal)
     _hc(["rm", terminal], scope)
     return {"result": "CLOSED", "address": to}
+
+
+def _send(to, message, wait_timeout=None, force=False):
+    scope, native = _resolve(to)
+    if force and _record(native, scope)["status"] not in {"blocked", "idle"}:
+        raise CommError("recipient is not blocked or idle; inspect first", 1)
+    options = ["--force"] if force else []
+    if wait_timeout is not None:
+        options += ["--wait", "--timeout", str(min(wait_timeout, 10))]
+    # The person's draft hold precedes the native post-delivery timeout. Do not
+    # impose a subprocess deadline that can expire while delivery is still held.
+    return _hc(["send", *options, "--", native["address"], message], scope, timeout=None)
+
+
+def signal(to, message):
+    _send(to, message)
+    return {"result": "SUBMITTED", "address": to}
+
+
+def wait(to, timeout):
+    scope, native = _resolve(to)
+    observed = _hc(["wait", native["address"], "--timeout", str(timeout)], scope, timeout=timeout + 2)
+    if observed["reason"] == "timeout":
+        return {"result": "TIMEOUT"}
+    _, native = _resolve(to)
+    record = _record(native, scope)
+    return {"result": "STOPPED" if record["status"] == "blocked" else "OBSERVED", **record}
+
+
+def answer(to, text):
+    _send(to, text, force=True)
+    return {"result": "SUBMITTED", "address": to}

@@ -201,7 +201,7 @@ class CommunicationTests(unittest.TestCase):
         commands = [c.args[0] for c in hc.call_args_list]
         self.assertIn(["keep", "t3", "--off"], commands)
         launched = next(c for c in commands if c[0] == "send")
-        self.assertEqual(shlex.split(launched[2]), ["exec", "codex", "--no-daemon", "--model", "latest-luna", "-c", 'model_reasoning_effort="low"', "--sandbox", "workspace-write"])
+        self.assertEqual(shlex.split(launched[-1]), ["exec", "codex", "--no-daemon", "--model", "latest-luna", "-c", 'model_reasoning_effort="low"', "--sandbox", "workspace-write"])
 
         with tempfile.TemporaryDirectory() as folder, \
                 patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
@@ -211,6 +211,17 @@ class CommunicationTests(unittest.TestCase):
             result = comm.spawn(Path(folder), "codex-45")
         self.assertEqual((result["result"], result["address"], result["reason"]),
                          ("STOPPED", comm.encode_address("hc", HC_SCOPE, "t3"), "focus failed"))
+
+        with patch.object(comm.comm_hc, "_hc", return_value={**NATIVE, "status": {"app": "codex", "state": "blocked"}}) as hc:
+            comm.answer(HC_TARGET, "--literal")
+            self.assertEqual(hc.call_args.args[0], ["send", "--force", "--", "t2", "--literal"])
+        with patch.object(comm.comm_hc, "_hc", side_effect=[NATIVE, {"reason": "timeout"}]) as hc:
+            self.assertEqual(comm.wait(HC_TARGET, 1), {"result": "TIMEOUT"})
+            self.assertEqual([c.args[0][0] for c in hc.call_args_list], ["get", "wait"])
+        with patch.object(comm.comm_hc, "_hc", return_value=NATIVE) as hc:
+            with self.assertRaisesRegex(comm.CommError, "not blocked or idle"):
+                comm.answer(HC_TARGET, "1")
+            self.assertEqual(hc.call_count, 1)
 
     def test_hc_closed_window_refuses_before_creation_or_labelling(self):
         with tempfile.TemporaryDirectory() as folder, \
@@ -358,6 +369,17 @@ class CommunicationTests(unittest.TestCase):
                                       ["agent", "prompt", "w2:p9", f"evidence C44-1 in {file.resolve()}"],
                                       ["agent", "prompt", "w2:p9", f"evidence C44-2 in {file.resolve()}"]])
 
+            claude = {**NATIVE, "status": {"app": "claude-code", "state": "idle"}}
+            with patch.object(comm, "temp_root", return_value=root), \
+                    patch.dict(os.environ, {"HC_SOCKET": "/wrong.sock"}), \
+                    patch.object(comm.comm_hc.subprocess, "run", side_effect=lambda argv, **kw:
+                        Mock(returncode=0, stdout=json.dumps(claude if argv[1] == "get" else {}))) as run:
+                self.assertEqual(comm.notify(HC_TARGET, str(file))["result"], "SENT")
+                self.assertEqual(comm.notify(HC_TARGET, str(file))["result"], "ALREADY_SENT")
+            prompts = [c for c in run.call_args_list if c.args[0][1] == "send"]
+            self.assertEqual([c.args[0] for c in prompts], [["hc", "send", "--json", "--", "t2", f"{file.resolve()} ready"]])
+            self.assertTrue(all(c.kwargs["env"]["HC_SOCKET"] == HC_SCOPE for c in run.call_args_list))
+
     def test_blocked_notify_has_no_receipt_or_raw_input(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -457,6 +479,23 @@ class CommunicationTests(unittest.TestCase):
                 self.assertEqual(comm.send(TARGET, str(source), str(answer), 4, 1)["result"], "STOPPED")
                 self.assertEqual(api.call_count, 1)
 
+            for outcome in ("native timeout", "draft hold", "ambiguous"):
+                def hc_send(cmd, *a, **kw):
+                    if cmd[0] == "send":
+                        self.assertIsNone(kw["timeout"])
+                        self.assertEqual(cmd[1:4], ["--wait", "--timeout", "4"])
+                        if outcome == "draft hold":
+                            fake.sleep(61)  # Native draft hold precedes the post-delivery cap.
+                        if outcome == "ambiguous":
+                            raise comm.CommError("local subprocess timeout")
+                        answer.write_text("new answer")
+                        return {"wait": {"reason": "timeout"}}
+                    return {**NATIVE, "status": {"app": "codex", "state": "idle"}}
+                with patch.object(comm.comm_hc, "_hc", side_effect=hc_send) as hc, clock() as fake:
+                    result = comm.send(HC_TARGET, str(source), str(answer), 4, 1)["result"]
+                self.assertEqual(result, {"native timeout": "READY", "draft hold": "TIMEOUT", "ambiguous": "STOPPED"}[outcome])
+                self.assertEqual(sum(c.args[0][0] == "send" for c in hc.call_args_list), 1)
+
     def test_wrapped_submitted_inputs_exclude_composer_and_assistant_text(self):
         scripts = Path(__file__).parent
         spec = importlib.util.spec_from_file_location("live_comm", scripts / "live_comm.py")
@@ -492,6 +531,9 @@ class CommunicationTests(unittest.TestCase):
             with self.subTest(address=address), self.assertRaises(comm.CommError) as error:
                 comm._endpoint(address)
             self.assertEqual(error.exception.code, code)
+        with self.assertRaises(comm.CommError) as error:
+            comm.inspect("hc:@@@@")
+        self.assertEqual(error.exception.code, 2)
         with patch("sys.stderr", new_callable=io.StringIO):
             with self.assertRaises(SystemExit) as error:
                 comm.main(["wait", "--to", TARGET, "--timeout", "0"])
