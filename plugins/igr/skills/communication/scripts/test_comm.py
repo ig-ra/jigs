@@ -572,6 +572,15 @@ class CommunicationTests(unittest.TestCase):
                 self.assertFalse(live.handoff_complete(fresh.replace("Context Usage", ""), claim))
                 self.assertFalse(live.handoff_complete(fresh.replace("❯ /context", "❯ other"), claim))
 
+        archived = submitted + fresh
+        with patch.object(comm, "inspect", side_effect=lambda address, lines:
+                {"status": "idle", "screen": fresh if lines == 0 else archived}) as inspect:
+            run = live.Run()
+            record = run.until(HC_TARGET, lambda r: live.handoff_complete(live.screen_text(r), claim), lines=0)
+            inspect.assert_called_once_with(HC_TARGET, lines=0)
+            self.assertEqual(record["screen"], fresh)
+            self.assertFalse(live.handoff_complete(live.screen_text(run.view(HC_TARGET)), claim))
+
     def test_bad_inputs_and_documented_exit_codes(self):
         for address, code in (("broken", 2), ("herdr:@@@@", 2), ("hc:payload", 3)):
             with self.subTest(address=address), self.assertRaises(comm.CommError) as error:

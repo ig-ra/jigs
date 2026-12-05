@@ -85,18 +85,18 @@ class Run:
         print(f"STAGE {items} {time.monotonic() - self.stage:.1f}s {evidence}", flush=True)
         self.stage = time.monotonic()
 
-    def view(self, address):
-        record = comm.inspect(address, lines=1000)
+    def view(self, address, lines=1000):
+        record = comm.inspect(address, lines=lines)
         screen = screen_text(record)
         if record["status"] == "blocked" or re.search(
                 r"(?im)^\s*(?:[❯>]\s*)?(?:trust this folder\?|do you trust|do you want to (?:proceed|allow)|allow this)", screen):
             raise GuardStop(json.dumps(record))
         return record
 
-    def until(self, address, condition, timeout=120):
+    def until(self, address, condition, timeout=120, lines=1000):
         deadline = time.monotonic() + timeout
         while True:
-            record = self.view(address)
+            record = self.view(address, lines=lines)
             if condition(record):
                 return record
             if time.monotonic() >= deadline:
@@ -212,7 +212,8 @@ class Run:
 
         self.active = 15
         comm.signal(recipient, f"Run exactly this Bash command once, then end your turn: {handoff}")
-        self.check((15,), True, self.until(recipient, lambda r: handoff_complete(screen_text(r), claims[0])))
+        self.check((15,), True, self.until(recipient, lambda r: handoff_complete(screen_text(r), claims[0]),
+                                          lines=0 if recipient.startswith("hc:") else 1000))
 
         self.active = 20
         held, release = self.folder / "holding", self.folder / "release"
