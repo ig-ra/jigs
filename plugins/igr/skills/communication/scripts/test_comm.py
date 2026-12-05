@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -40,6 +41,50 @@ def clock():
 
 
 class CommunicationTests(unittest.TestCase):
+    def test_spawn_waits_only_for_native_pane_busy_and_keeps_one_pane(self):
+        busy = comm.CommError("herdr: agent_pane_busy: not an available shell", source_code="agent_pane_busy")
+        blocked = comm.CommError("herdr: agent_not_ready: startup blocked", source_code="agent_not_ready")
+        timeout = comm.CommError("herdr: timeout", source_code="timeout")
+        for outcome in ("ready", "blocked", "timeout", "local timeout", "expired"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as folder, clock() as timer:
+                starts = []
+                def respond(command, *args, **kwargs):
+                    if command[:2] == ["pane", "split"]:
+                        return {"pane": PANE}
+                    self.assertEqual(command, ["agent", "start", "codex-48", "--kind", "codex", "--pane", PANE["pane_id"]])
+                    starts.append(timer.now)
+                    if len(starts) <= 2 or outcome == "expired":
+                        raise busy
+                    if outcome == "blocked":
+                        raise blocked
+                    if outcome == "timeout":
+                        raise timeout
+                    if outcome == "local timeout":
+                        raise comm.CommError("local subprocess timed out")
+                    return {"agent": {"agent": "codex"}}
+                with patch.object(comm, "self_address", return_value=TARGET), \
+                        patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
+                        patch.object(comm, "_herdr", side_effect=respond) as api:
+                    if outcome in ("expired", "timeout", "local timeout"):
+                        with self.assertRaises(comm.CommError) as caught:
+                            comm.spawn(Path(folder), "codex-48")
+                        if outcome == "expired":
+                            self.assertIs(caught.exception, busy)
+                            self.assertEqual(timer.now, 10)
+                            self.assertLess(starts[-1], 10)
+                        elif outcome == "timeout":
+                            self.assertIs(caught.exception, timeout)
+                        else:
+                            self.assertIn("local subprocess timed out", str(caught.exception))
+                    else:
+                        result = comm.spawn(Path(folder), "codex-48")
+                        self.assertEqual(result["result"], "SPAWNED" if outcome == "ready" else "STOPPED")
+                        self.assertEqual(result["address"], TARGET)
+                    self.assertEqual(sum(c.args[0][:2] == ["pane", "split"] for c in api.call_args_list), 1)
+                    self.assertGreater(starts[1], starts[0])
+                    if outcome != "expired":
+                        self.assertEqual(len(starts), 3)
+
     def test_label_keeps_a_human_tab_label_and_names_the_callers_agent(self):
         for current, shown in (("3", "7"), ("my notes", "my notes")):
             with self.subTest(current=current), \
@@ -67,6 +112,8 @@ class CommunicationTests(unittest.TestCase):
                         return {"pane": caller}
                     if command[:2] == ["pane", "list"]:
                         return {"panes": panes}
+                    if command[:2] == ["agent", "list"]:
+                        return {"agents": []}
                     if command[:2] == ["pane", "split"]:
                         self.assertEqual(command, ["pane", "split", "--pane", caller["pane_id"],
                                                    "--direction", direction, "--cwd", str(Path(folder).resolve()), "--no-focus"])
@@ -93,6 +140,7 @@ class CommunicationTests(unittest.TestCase):
                     self.assertEqual(comm.inspect(result["address"])["context"], 74)
 
         with patch.object(comm, "_resolve", return_value=(SCOPE, {**PANE, "agent_status": "idle"})), \
+                patch.object(comm, "_names", return_value={}), \
                 patch.object(comm, "_herdr", side_effect=comm.CommError("screen read failed")):
             observation = comm.inspect(TARGET)
         self.assertEqual((observation["status"], observation["screen"], observation["context"],
@@ -103,6 +151,10 @@ class CommunicationTests(unittest.TestCase):
             self.assertEqual(comm.answer(TARGET, "1")["result"], "SUBMITTED")
             self.assertEqual([call.args[0][:2] for call in api.call_args_list],
                              [["pane", "send-text"], ["pane", "send-keys"]])
+            api.reset_mock()
+            api.return_value = {"agent": {"agent_status": "idle"}}
+            self.assertEqual(comm.wait(TARGET, 1)["result"], "OBSERVED")
+            self.assertEqual([call.args[0][:2] for call in api.call_args_list], [["agent", "wait"]])
             api.reset_mock()
             resolve.return_value = (SCOPE, {**PANE, "agent_status": "working"})
             with self.assertRaises(comm.CommError):
@@ -116,16 +168,44 @@ class CommunicationTests(unittest.TestCase):
         latest = {**PANE, "agent": "codex", "agent_status": "working", "cwd": "/new",
                   "foreground_cwd": "/new/src", "agent_session": {"value": "new-session"}}
         def respond(command, *args, **kwargs):
+            if command[:2] == ["pane", "read"]:
+                return "Context 74% left"
             return {"pane": own} if command[:2] == ["pane", "current"] else (
                 {"agents": [old]} if command[:2] == ["agent", "list"] else {"panes": [latest, own]})
         with patch.dict(os.environ, {"HERDR_ENV": "1"}), \
                 patch.object(comm, "_scope", return_value=SCOPE), patch.object(comm, "_herdr", side_effect=respond):
             worker, caller = comm.list_peers()
+            inspected = comm.inspect(TARGET)
         self.assertEqual(worker, {"address": TARGET, "name": "codex-44", "kind": "codex",
                                   "status": "working", "session": "new-session", "cwd": "/new/src",
                                   "current": False})
         self.assertIsNone(caller["session"])
         self.assertTrue(caller["current"])
+        self.assertEqual({key: inspected[key] for key in worker if key != "current"},
+                         {key: value for key, value in worker.items() if key != "current"})
+
+    def test_python_bootstrap_keeps_cheap_start_arguments(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(comm, "self_address", return_value=TARGET), \
+                patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
+                patch.object(comm, "_herdr", side_effect=[{"pane": PANE}, {"agent": {}}, {"agent": {}}]) as api:
+            address = comm.reserve(Path(folder))["address"]
+            comm.start(address, "codex-48", model="latest-luna", effort="low")
+            comm.start(address, "igr-48", kind="claude", model="haiku", effort="low", args=("--permission-mode", "default"))
+        starts = [c.args[0] for c in api.call_args_list if c.args[0][:2] == ["agent", "start"]]
+        self.assertEqual(starts, [
+            ["agent", "start", "codex-48", "--kind", "codex", "--pane", "w1:p2", "--", "--model", "latest-luna", "-c", 'model_reasoning_effort="low"'],
+            ["agent", "start", "igr-48", "--kind", "claude", "--pane", "w1:p2", "--", "--model", "haiku", "--effort", "low", "--permission-mode", "default"]])
+
+    def test_absent_backend_is_empty_but_broken_inventory_is_an_error(self):
+        with patch.dict(os.environ, {"HERDR_ENV": "0"}), patch.object(comm, "_herdr") as api:
+            self.assertEqual(comm.list_peers(), [])
+            api.assert_not_called()
+        with patch.dict(os.environ, {"HERDR_ENV": "1"}), \
+                patch.object(comm, "_scope", return_value=SCOPE), \
+                patch.object(comm, "self_address", side_effect=comm.CommError("broken inventory")):
+            with self.assertRaisesRegex(comm.CommError, "broken inventory"):
+                comm.list_peers()
 
     def test_structured_error_code_and_local_timeout_are_distinct(self):
         response = Mock(returncode=1, stderr=json.dumps({"error": {"code": "agent_blocked", "message": "timeout-agent blocked"}}), stdout="")
@@ -190,16 +270,29 @@ class CommunicationTests(unittest.TestCase):
                 self.assertEqual(comm.notify(TARGET, str(file)), {"result": "STOPPED", "reason": "blocked"})
             self.assertEqual(api.call_count, 1)
             self.assertFalse((root / "ping-receipts.json").exists())
+            for kind in ("codex", "claude"):
+                agent.update(agent=kind, agent_status="working")
+                def busy(command, *args, **kwargs):
+                    if command[:2] == ["agent", "get"]:
+                        return {"agent": agent}
+                    raise comm.CommError("busy recipient")
+                with patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
+                        patch.object(comm, "_herdr", side_effect=busy), \
+                        patch.object(comm, "temp_root", return_value=root):
+                    with self.assertRaises(comm.CommError):
+                        comm.notify(TARGET, str(file))
+                self.assertFalse((root / "ping-receipts.json").exists())
 
     def test_send_idle_grace_for_stale_file_and_two_observations_for_fresh_answer(self):
         with tempfile.TemporaryDirectory() as folder:
             source, answer = Path(folder) / "brief.md", Path(folder) / "answer.md"
             source.write_text("brief")
-            answer.write_text("old answer")
-            with patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
-                    patch.object(comm, "_herdr", return_value={"agent": {"agent_status": "idle"}}), clock() as fake:
-                self.assertEqual(comm.send(TARGET, str(source), str(answer), 60, 2)["result"], "STOPPED")
-                self.assertGreaterEqual(fake.now, 30)
+            for old in ("old answer", ""):
+                answer.write_text(old)
+                with patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
+                        patch.object(comm, "_herdr", return_value={"agent": {"agent_status": "idle"}}), clock() as fake:
+                    self.assertEqual(comm.send(TARGET, str(source), str(answer), 60, 2)["result"], "STOPPED")
+                    self.assertGreaterEqual(fake.now, 30)
             observations = []
             def respond(command, *args, **kwargs):
                 if command[1] == "prompt":
@@ -247,6 +340,73 @@ class CommunicationTests(unittest.TestCase):
                     patch.object(comm, "_herdr", side_effect=comm.CommError("timeout-agent blocked", source_code="agent_blocked")) as api:
                 self.assertEqual(comm.send(TARGET, str(source), str(Path(folder) / "answer.md"), 60, 2)["result"], "STOPPED")
             self.assertEqual(api.call_count, 1)
+
+    def test_blocked_send_and_deadline_never_answer_or_resubmit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, answer = Path(folder) / "brief.md", Path(folder) / "answer.md"
+            source.write_text("brief")
+            for state, result in (("blocked", "STOPPED"), ("working", "TIMEOUT")):
+                with patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
+                        patch.object(comm, "_herdr", return_value={"agent": {"agent_status": state}}) as api, clock():
+                    self.assertEqual(comm.send(TARGET, str(source), str(answer), 4, 1)["result"], result)
+                operations = [c.args[0][1] for c in api.call_args_list]
+                self.assertEqual(operations.count("prompt"), 1)
+                self.assertNotIn("send-keys", operations)
+            with patch.object(comm, "_resolve", return_value=(SCOPE, PANE)), \
+                    patch.object(comm, "_herdr", side_effect=comm.CommError("local subprocess timeout")) as api:
+                self.assertEqual(comm.send(TARGET, str(source), str(answer), 4, 1)["result"], "STOPPED")
+                self.assertEqual(api.call_count, 1)
+
+    def test_wrapped_submitted_inputs_exclude_composer_and_assistant_text(self):
+        scripts = Path(__file__).parent
+        spec = importlib.util.spec_from_file_location("live_comm", scripts / "live_comm.py")
+        live = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"comm": comm}):
+            spec.loader.exec_module(live)
+        message = "evidence comm-live-y19bbpnl-A in /run/evidence.txt"
+        submitted = "❯ evidence comm-live-\n  y19bbpnl-A in\n  /run/evidence.txt\n\n"
+        response = f"⏺ Noted: {message}\n  ❯ {message}\n\n"
+        composer = f"──────────────────────\n❯\u00a0{message}\n──────────────────────\n  ⏸ manual mode on"
+        for history, count in (("", 0), (submitted + response, 1), (submitted + response + submitted, 2)):
+            with self.subTest(deliveries=count):
+                self.assertEqual(live.input_count(history + composer, message), count)
+                self.assertEqual(live.input_count(history + composer, message + "-other"), 0)
+        for split in range(1, len(message)):
+            with self.subTest(wrap=split):
+                screen = f"❯ {message[:split].rstrip()}\n  {message[split:].lstrip()}\n\n" + composer
+                self.assertEqual(live.input_count(screen, message), 1)
+        slash = "❯ /clear\n\n❯ /context\n  ⎿ Context Usage\n\n" + composer
+        self.assertEqual(live.inputs(slash), ["/clear", "/context"])
+        folder, claim = "comm-live-y19bbpnl", "comm-live-y19bbpnl-A"
+        for banner in (folder, "comm-live-\n  y19bbpnl"):
+            with self.subTest(banner=banner):
+                fresh = f"Claude Code ~/…/{banner}\n\n❯ /clear\n\n❯ /context\n  ⎿ Context Usage\n"
+                self.assertTrue(live.handoff_complete(fresh, claim))
+                for old in (claim, "comm-live-\n  y19bbpnl-A"):
+                    self.assertFalse(live.handoff_complete(f"⏺ {old}\n\n" + fresh, claim))
+                self.assertFalse(live.handoff_complete(fresh.replace("Context Usage", ""), claim))
+                self.assertFalse(live.handoff_complete(fresh.replace("❯ /context", "❯ other"), claim))
+
+    def test_bad_inputs_and_documented_exit_codes(self):
+        for address, code in (("broken", 2), ("herdr:@@@@", 2), ("hc:payload", 3)):
+            with self.subTest(address=address), self.assertRaises(comm.CommError) as error:
+                comm._endpoint(address)
+            self.assertEqual(error.exception.code, code)
+        with patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as error:
+                comm.main(["wait", "--to", TARGET, "--timeout", "0"])
+            self.assertEqual(error.exception.code, 2)
+        for result, code in (("OBSERVED", 0), ("STOPPED", 1), ("TIMEOUT", 124)):
+            with patch.object(comm, "wait", return_value={"result": result}), \
+                    patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(comm.main(["wait", "--to", TARGET]), code)
+        with patch.object(comm, "self_address", side_effect=comm.CommError("missing backend")), \
+                patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(comm.main(["self"]), 3)
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("live_comm.py")), "wrong-backend"],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("FOLDER ", result.stdout)
 
 
 if __name__ == "__main__":

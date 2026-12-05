@@ -106,13 +106,17 @@ def self_address() -> str:
     return _address(scope, pane["terminal_id"])
 
 
+def _names(scope: str) -> dict[str, str | None]:
+    return {a["terminal_id"]: a.get("name") for a in _herdr(["agent", "list"], scope)["agents"]}
+
+
 def list_peers() -> list[JSON]:
     if not available():
         return []
     scope = _scope()
     own = self_address()
-    agents = {a["terminal_id"]: a for a in _herdr(["agent", "list"], scope)["agents"]}
-    return [{**_record({**p, "name": agents.get(p["terminal_id"], {}).get("name")}, scope),
+    names = _names(scope)
+    return [{**_record({**p, "name": names.get(p["terminal_id"])}, scope),
              "current": _address(scope, p["terminal_id"]) == own}
             for p in _herdr(["pane", "list"], scope)["panes"]]
 
@@ -128,21 +132,55 @@ def label(value: str, to: str | None = None, name: str | None = None) -> JSON:
     return {"result": "LABELED", "address": _address(scope, pane["terminal_id"]), "tab": tab}
 
 
-def spawn(cwd: Path, name: str, placement: str = "right") -> JSON:
+def reserve(cwd: Path, placement: str = "right") -> JSON:
+    """Reserve a shell/address before constructing address-specific launch rules."""
     cwd = cwd.resolve()
-    if not cwd.is_dir() or not re.fullmatch(r"codex-[0-9]+", name):
-        raise CommError("spawn needs an existing worktree directory and codex-<N> name", 2)
+    if not cwd.is_dir() or placement not in {"right", "down"}:
+        raise CommError("reserve needs an existing directory and right/down placement", 2)
     scope, caller = _resolve(self_address())
     pane = _herdr(["pane", "split", "--pane", caller["pane_id"], "--direction", placement,
                    "--cwd", str(cwd), "--no-focus"], scope)["pane"]
-    try:
-        agent = _herdr(["agent", "start", name, "--kind", "codex", "--pane", pane["pane_id"]], scope)["agent"]
-    except CommError as e:
-        if e.source_code != "agent_not_ready":
-            raise
-        _, pane = _resolve(_address(scope, pane["terminal_id"]))
-        return {"result": "STOPPED", "reason": str(e), **_record(pane, scope)}
+    return {"result": "RESERVED", **_record(pane, scope)}
+
+
+def start(to: str, name: str, *, kind: str = "codex", model: str | None = None,
+          effort: str | None = None, args: tuple[str, ...] = ()) -> JSON:
+    """Start a reserved pane for public spawn or the live conformance run."""
+    if kind not in {"codex", "claude"} or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name):
+        raise CommError("start needs a supported kind and valid agent name", 2)
+    scope, pane = _resolve(to)
+    native = ["--model", model] if model else []
+    if effort:
+        native += ["--effort", effort] if kind == "claude" else ["-c", f'model_reasoning_effort="{effort}"']
+    native += list(args)
+    command = ["agent", "start", name, "--kind", kind, "--pane", pane["pane_id"]]
+    command += ["--", *native] if native else []
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            agent = _herdr(command, scope)["agent"]
+            break
+        except CommError as e:
+            # Only the pre-launch eligibility refusal is safe to repeat.
+            if e.source_code == "agent_pane_busy":
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(0.2, remaining))
+                if time.monotonic() >= deadline:
+                    raise
+                continue
+            if e.source_code != "agent_not_ready":
+                raise
+            _, pane = _resolve(_address(scope, pane["terminal_id"]))
+            return {"result": "STOPPED", "reason": str(e), **_record(pane, scope)}
     return {"result": "SPAWNED", **_record({**pane, **agent}, scope)}
+
+
+def spawn(cwd: Path, name: str, placement: str = "right") -> JSON:
+    if not re.fullmatch(r"codex-[0-9]+", name):
+        raise CommError("spawn needs a codex-<N> name", 2)
+    return start(reserve(cwd, placement)["address"], name)
 
 
 def close(to: str) -> JSON:
@@ -153,6 +191,7 @@ def close(to: str) -> JSON:
 
 def inspect(to: str, lines: int = 80) -> JSON:
     scope, pane = _resolve(to)
+    pane = {**pane, "name": _names(scope).get(pane["terminal_id"])}
     source = "visible" if pane.get("agent_status") == "blocked" else "recent-unwrapped"
     try:
         screen = _herdr(["pane", "read", pane["pane_id"], "--source", source,
