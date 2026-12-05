@@ -1,7 +1,7 @@
 # Communication conformance
 
 Run optionally: `python3 plugins/igr/skills/communication/scripts/live_comm.py herdr`.
-Inside hc, use `live_comm.py hc` for the same 12 verdicts: items 13/22 read history; item 15 reads the visible screen, excluding retained pre-clear scrollback. Pass: exit 0, every selected item PASS, no leftovers.
+Inside hc, use `live_comm.py hc` for the same 12 verdicts: items 13/22 count history; item 15 scopes its order, native-panel and sentinel checks after the last native Claude logo/version banner when present. Pass: exit 0, every selected item PASS, no leftovers.
 The live label check leaves an initially empty or numerically labelled caller tab labelled 47.
 Cheap Luna/Haiku, owned trusted-jigs folder, direct public comm; no ticket/Linear/Git fixture, watcher, plugin or transcript. No CI.
 Only owned panes/files cleaned; unidentified same-folder panes are reported, never adopted. Leftovers fail and retain the folder. Startup/permission prompts stop; never answer or learn them.

@@ -565,22 +565,23 @@ class CommunicationTests(unittest.TestCase):
         folder, claim = "comm-live-y19bbpnl", "comm-live-y19bbpnl-A"
         for banner in (folder, "comm-live-\n  y19bbpnl"):
             with self.subTest(banner=banner):
-                fresh = f"Claude Code ~/…/{banner}\n\n❯ /clear\n\n❯ /context\n  ⎿ Context Usage\n"
+                fresh = f" ▐▛███▛█   Claude Code v2.1.326\n▝▜██████▀  Haiku 5.5\n ▝▝   ▝▝   ~/…/{banner}\n\n❯ /clear\n\n❯ /context\n  ⎿ Context Usage\n"
                 self.assertTrue(live.handoff_complete(fresh, claim))
                 self.assertTrue(live.handoff_complete(fresh.replace("Context Usage", "Context\n  Usage"), claim))
                 for old in (claim, "comm-live-\n  y19bbpnl-A"):
-                    self.assertFalse(live.handoff_complete(f"⏺ {old}\n\n" + fresh, claim))
+                    self.assertTrue(live.handoff_complete(f"⏺ {old}\n\n" + fresh, claim))
+                    self.assertFalse(live.handoff_complete(fresh.replace("❯ /clear", f"⏺ {old}\n\n❯ /clear"), claim))
                 self.assertFalse(live.handoff_complete(fresh.replace("Context Usage", ""), claim))
                 self.assertFalse(live.handoff_complete(fresh.replace("❯ /context", "❯ other"), claim))
+                self.assertFalse(live.handoff_complete(fresh.replace("❯ /clear", "❯ other\n\n❯ /clear"), claim))
 
-        archived = submitted + fresh
-        with patch.object(comm, "inspect", side_effect=lambda address, lines:
-                {"status": "idle", "screen": fresh if lines == 0 else archived}) as inspect:
+        archived = fresh.replace("❯ /clear", f"⏺ {claim}\n\n❯ /clear") + submitted + fresh
+        self.assertFalse(live.handoff_complete(submitted + fresh.replace("▐▛███▛█", ""), claim))
+        with patch.object(comm, "inspect", return_value={"status": "idle", "screen": archived}) as inspect:
             run = live.Run()
-            record = run.until(HC_TARGET, lambda r: live.handoff_complete(live.screen_text(r), claim), lines=0)
-            inspect.assert_called_once_with(HC_TARGET, lines=0)
-            self.assertEqual(record["screen"], fresh)
-            self.assertFalse(live.handoff_complete(live.screen_text(run.view(HC_TARGET)), claim))
+            record = run.until(HC_TARGET, lambda r: live.handoff_complete(live.screen_text(r), claim))
+            inspect.assert_called_once_with(HC_TARGET, lines=1000)
+            self.assertEqual(record["screen"], archived)
 
     def test_bad_inputs_and_documented_exit_codes(self):
         for address, code in (("broken", 2), ("herdr:@@@@", 2), ("hc:payload", 3)):

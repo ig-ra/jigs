@@ -56,6 +56,8 @@ def screen_text(record):
 
 
 def handoff_complete(screen, old_sentinel):
+    # Claude redraws its native banner on clear without erasing hc's old text.
+    screen = re.split(r"(?m)^[ \t]*▐▛███▛█[ \t]+Claude Code v\d[^\n]*", screen)[-1]
     prompts = inputs(screen)
     compact = re.sub(r"\s+", "", screen)
     return (len(prompts) >= 2 and all(matches_input(p, expected) for p, expected in zip(prompts, ("/clear", "/context")))
@@ -86,18 +88,18 @@ class Run:
         print(f"STAGE {items} {time.monotonic() - self.stage:.1f}s {evidence}", flush=True)
         self.stage = time.monotonic()
 
-    def view(self, address, lines=1000):
-        record = comm.inspect(address, lines=lines)
+    def view(self, address):
+        record = comm.inspect(address, lines=1000)
         screen = screen_text(record)
         if record["status"] == "blocked" or re.search(
                 r"(?im)^\s*(?:[❯>]\s*)?(?:trust this folder\?|do you trust|do you want to (?:proceed|allow)|allow this)", screen):
             raise GuardStop(json.dumps(record))
         return record
 
-    def until(self, address, condition, timeout=120, lines=1000):
+    def until(self, address, condition, timeout=120):
         deadline = time.monotonic() + timeout
         while True:
-            record = self.view(address, lines=lines)
+            record = self.view(address)
             if condition(record):
                 return record
             if time.monotonic() >= deadline:
@@ -214,8 +216,7 @@ class Run:
 
         self.active = 15
         comm.signal(recipient, f"Run exactly this Bash command once, then end your turn: {handoff}")
-        self.check((15,), True, self.until(recipient, lambda r: handoff_complete(screen_text(r), claims[0]),
-                                          lines=0 if recipient.startswith("hc:") else 1000))
+        self.check((15,), True, self.until(recipient, lambda r: handoff_complete(screen_text(r), claims[0])))
 
         self.active = 20
         held, release = self.folder / "holding", self.folder / "release"
