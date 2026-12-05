@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+LOST_TERMINAL = "address has no unique live terminal; inspect the saved session"
+
 
 class CommError(Exception):
     def __init__(self, message: str, code: int = 3, source_code: str | None = None):

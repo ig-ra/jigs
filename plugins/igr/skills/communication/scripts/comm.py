@@ -25,7 +25,7 @@ IDLE_GRACE = 30
 
 # tk loads this file by path; canonical and symlink entries need the same siblings.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from comm_common import CommError, brief, agent_flags, address as encode_address, endpoint as decode_address
+from comm_common import LOST_TERMINAL, CommError, brief, agent_flags, address as encode_address, endpoint as decode_address
 import comm_hc
 
 
@@ -71,7 +71,7 @@ def _resolve(address: str) -> tuple[str, JSON]:
     scope, terminal = _endpoint(address)
     panes = [p for p in _herdr(["pane", "list"], scope)["panes"] if p["terminal_id"] == terminal]
     if len(panes) != 1:
-        raise CommError("address has no unique live terminal; inspect the saved session", 1)
+        raise CommError(LOST_TERMINAL, 1)
     return scope, panes[0]
 
 
@@ -315,13 +315,13 @@ def send(to: str, brief: str, answer: str, timeout: float = 1800, interval: floa
     file_body(str(source))
     before = fingerprint(answer)
     deadline = time.monotonic() + timeout
+    prompt = f"Read and follow {source}; write your answer to {answer}"
     try:
         if to.startswith("hc:"):
-            comm_hc._send(to, f"Read and follow {source}; write your answer to {answer}", wait_timeout=timeout)
+            comm_hc._send(to, prompt, wait_timeout=timeout)
         else:
             scope, pane = _resolve(to)
-            _herdr(["agent", "prompt", pane["pane_id"],
-                   f"Read and follow {source}; write your answer to {answer}",
+            _herdr(["agent", "prompt", pane["pane_id"], prompt,
                    "--wait", "--timeout", str(max(1, int(min(timeout, 10) * 1000)))],
                    scope, timeout=min(timeout, 10) + 2)
     except CommError as e:

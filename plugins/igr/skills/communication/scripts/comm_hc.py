@@ -6,7 +6,7 @@ import re
 import shlex
 import subprocess
 
-from comm_common import CommError, brief, agent_flags, address, endpoint
+from comm_common import LOST_TERMINAL, CommError, brief, agent_flags, address, endpoint
 
 
 def _hc(args: list[str], scope: str, timeout: float | None = 45):
@@ -35,15 +35,14 @@ def _scope() -> str:
 
 def _resolve(to: str):
     scope, terminal = endpoint(to, "hc")
-    lost = "address has no unique live terminal; inspect the saved session"
     try:
         native = _hc(["get", terminal], scope)
     except CommError as e:
         if e.source_code != "not_found":
             raise
-        raise CommError(lost, 1, e.source_code) from e
+        raise CommError(LOST_TERMINAL, 1, e.source_code) from e
     if native["state"] != "live":
-        raise CommError(lost, 1)
+        raise CommError(LOST_TERMINAL, 1)
     return scope, native
 
 
@@ -181,11 +180,9 @@ def close(to):
     return {"result": "CLOSED", "address": to}
 
 
-def _send(to, message, wait_timeout=None, force=False):
+def _send(to, message, wait_timeout=None):
     scope, native = _resolve(to)
-    if force and _record(native, scope)["status"] not in {"blocked", "idle"}:
-        raise CommError("recipient is not blocked or idle; inspect first", 1)
-    options = ["--force"] if force else []
+    options = []
     if wait_timeout is not None:
         options += ["--wait", "--timeout", str(min(wait_timeout, 10))]
     # The person's draft hold precedes the native post-delivery timeout. Do not
@@ -209,5 +206,8 @@ def wait(to, timeout):
 
 
 def answer(to, text):
-    _send(to, text, force=True)
+    scope, native = _resolve(to)
+    if _record(native, scope)["status"] not in {"blocked", "idle"}:
+        raise CommError("recipient is not blocked or idle; inspect first", 1)
+    _hc(["send", "--force", "--", native["address"], text], scope, timeout=None)
     return {"result": "SUBMITTED", "address": to}

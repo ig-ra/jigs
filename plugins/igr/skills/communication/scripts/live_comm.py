@@ -71,7 +71,7 @@ def cli(*args):
 
 def refused(address):
     result = subprocess.run(cli("inspect", "--to", address), capture_output=True, text=True, timeout=15)
-    return result.returncode == 1 and "no unique live terminal" in result.stderr
+    return result.returncode == 1 and comm.LOST_TERMINAL in result.stderr
 
 
 class Run:
@@ -243,7 +243,7 @@ class Run:
         comm.close(worker)
         out, err = self.sender.communicate(timeout=30)
         self.owned.remove(worker)
-        self.check((30,), self.sender.returncode == 1 and "no unique live terminal" in out + err and refused(worker)
+        self.check((30,), self.sender.returncode == 1 and comm.LOST_TERMINAL in out + err and refused(worker)
                    and {p["address"] for p in comm.list_peers() if p["cwd"] == str(self.folder)} == {recipient}, out + err)
 
     def cleanup(self):
