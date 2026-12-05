@@ -104,8 +104,11 @@ class Run:
             time.sleep(1)
 
     def reserve(self):
-        address = comm.reserve(self.folder)["address"]
+        result = comm.reserve(self.folder)
+        address = result["address"]
         self.owned.add(address)  # Before start: failures still belong to this run.
+        if result["result"] != "RESERVED":
+            raise GuardStop(str(result))
         return address, self.view(address)
 
     def start(self, address, kind, name, args):
