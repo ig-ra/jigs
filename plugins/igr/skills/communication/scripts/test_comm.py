@@ -14,12 +14,25 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+
+def setUpModule():
+    identity = patch.dict(os.environ, {"HC_TERMINAL_ID": ""})
+    identity.start()
+    unittest.addModuleCleanup(identity.stop)
+
+
 SPEC = importlib.util.spec_from_file_location("comm", Path(__file__).with_name("comm.py"))
 comm = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(comm)
 SCOPE = "/synthetic/herdr.sock"
 TARGET = comm._address(SCOPE, "term-worker")
 PANE = {"pane_id": "w1:p2", "terminal_id": "term-worker"}
+
+HC_SCOPE = "/synthetic/hc.sock"
+HC_TARGET = comm.encode_address("hc", HC_SCOPE, "t2")
+NATIVE = {"address": "t2", "state": "live", "name": "original", "labels": {"comm.name": "codex-45"},
+          "status": {"app": "codex", "state": "working"}, "cwd": "/old",
+          "foreground": {"cwd": "/ticket", "argv": ["codex", "--no-daemon"]}}
 
 
 class FakeClock:
@@ -184,6 +197,17 @@ class CommunicationTests(unittest.TestCase):
         self.assertEqual({key: inspected[key] for key in worker if key != "current"},
                          {key: value for key, value in worker.items() if key != "current"})
 
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", side_effect=[NATIVE, {"terminals": [NATIVE]}, NATIVE, {"text": "Context 74% left"}]):
+            worker = comm.list_peers()[0]
+            inspected = comm.inspect(HC_TARGET)
+        self.assertEqual((worker["address"], worker["current"], worker["name"], worker["session"], worker["cwd"]),
+                         (HC_TARGET, True, "codex-45", None, "/ticket"))
+        self.assertEqual((inspected["kind"], inspected["status"], inspected["context"]), ("codex", "working", 74))
+        with patch.object(comm.comm_hc, "_hc", return_value={**NATIVE, "state": "finished"}):
+            with self.assertRaisesRegex(comm.CommError, "no live terminal"):
+                comm.inspect(HC_TARGET)
+
     def test_python_bootstrap_keeps_cheap_start_arguments(self):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(comm, "self_address", return_value=TARGET), \
@@ -207,6 +231,11 @@ class CommunicationTests(unittest.TestCase):
             with self.assertRaisesRegex(comm.CommError, "broken inventory"):
                 comm.list_peers()
 
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", side_effect=comm.CommError("broken hc inventory")):
+            with self.assertRaisesRegex(comm.CommError, "broken hc inventory"):
+                comm.list_peers()
+
     def test_structured_error_code_and_local_timeout_are_distinct(self):
         response = Mock(returncode=1, stderr=json.dumps({"error": {"code": "agent_blocked", "message": "timeout-agent blocked"}}), stdout="")
         with patch.object(comm.subprocess, "run", return_value=response):
@@ -216,6 +245,17 @@ class CommunicationTests(unittest.TestCase):
         with patch.object(comm.subprocess, "run", side_effect=subprocess.TimeoutExpired(["herdr", "--timeout"], 1)):
             with self.assertRaises(comm.CommError) as error:
                 comm._herdr(["--timeout", "1000"], SCOPE)
+        self.assertIsNone(error.exception.source_code)
+
+        response.stdout, response.stderr = json.dumps({"error": {"kind": "blocked", "message": "refused"}}), ""
+        with patch.object(comm.comm_hc.subprocess, "run", return_value=response) as run:
+            with self.assertRaises(comm.CommError) as error:
+                comm.comm_hc._hc(["get", "t2"], HC_SCOPE)
+        self.assertEqual(error.exception.source_code, "blocked")
+        self.assertEqual(run.call_args.kwargs["env"]["HC_SOCKET"], HC_SCOPE)
+        with patch.object(comm.comm_hc.subprocess, "run", side_effect=subprocess.TimeoutExpired(["hc"], 1)):
+            with self.assertRaises(comm.CommError) as error:
+                comm.comm_hc._hc(["get", "t2"], HC_SCOPE)
         self.assertIsNone(error.exception.source_code)
 
     def test_notify_explicit_recipient_literal_payload_and_successful_dedup(self):

@@ -7,7 +7,6 @@ Exit: 0 success/observation, 1 stopped/refused, 2 usage, 3 setup/backend,
 from __future__ import annotations
 
 import argparse
-import base64
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -24,17 +23,10 @@ from typing import Any, Iterator
 JSON = dict[str, Any]
 IDLE_GRACE = 30
 
-
-class CommError(Exception):
-    def __init__(self, message: str, code: int = 3, source_code: str | None = None):
-        super().__init__(message)
-        self.code = code
-        self.source_code = source_code
-
-
-def brief(text: str, limit: int = 300) -> str:
-    clean = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text).split())
-    return clean[:limit] + ("…" if len(clean) > limit else "")
+# tk loads this file by path; canonical and symlink entries need the same siblings.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from comm_common import CommError, brief, address as encode_address, endpoint as decode_address
+import comm_hc
 
 
 def _herdr(args: list[str], scope: str | None = None, timeout: float = 45,
@@ -58,7 +50,7 @@ def _herdr(args: list[str], scope: str | None = None, timeout: float = 45,
 
 
 def available() -> bool:
-    return os.environ.get("HERDR_ENV") == "1"
+    return bool(os.environ.get("HC_TERMINAL_ID")) or os.environ.get("HERDR_ENV") == "1"
 
 
 def _scope() -> str:
@@ -68,21 +60,11 @@ def _scope() -> str:
 
 
 def _address(scope: str, terminal: str) -> str:
-    payload = json.dumps([scope, terminal], separators=(",", ":")).encode()
-    return "herdr:" + base64.urlsafe_b64encode(payload).decode()
+    return encode_address("herdr", scope, terminal)
 
 
 def _endpoint(address: str) -> tuple[str, str]:
-    try:
-        backend, payload = address.split(":", 1)
-        if backend != "herdr":
-            raise CommError("unsupported address backend", 3)
-        scope, terminal = json.loads(base64.b64decode(payload, altchars=b"-_", validate=True))
-        if not all(isinstance(s, str) and s for s in (scope, terminal)) or not Path(scope).is_absolute():
-            raise ValueError("invalid endpoint")
-        return scope, terminal
-    except (ValueError, TypeError) as e:
-        raise CommError("invalid communication address", 2) from e
+    return decode_address(address, "herdr")
 
 
 def _resolve(address: str) -> tuple[str, JSON]:
@@ -101,6 +83,8 @@ def _record(pane: JSON, scope: str) -> JSON:
 
 
 def self_address() -> str:
+    if os.environ.get("HC_TERMINAL_ID"):
+        return comm_hc.self_address()
     scope = _scope()
     pane = _herdr(["pane", "current", "--current"], scope)["pane"]
     return _address(scope, pane["terminal_id"])
@@ -111,6 +95,8 @@ def _names(scope: str) -> dict[str, str | None]:
 
 
 def list_peers() -> list[JSON]:
+    if os.environ.get("HC_TERMINAL_ID"):
+        return comm_hc.list_peers()
     if not available():
         return []
     scope = _scope()
@@ -190,6 +176,8 @@ def close(to: str) -> JSON:
 
 
 def inspect(to: str, lines: int = 80) -> JSON:
+    if to.startswith("hc:"):
+        return comm_hc.inspect(to, lines)
     scope, pane = _resolve(to)
     pane = {**pane, "name": _names(scope).get(pane["terminal_id"])}
     source = "visible" if pane.get("agent_status") == "blocked" else "recent-unwrapped"
