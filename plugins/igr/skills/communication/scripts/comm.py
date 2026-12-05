@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit-address communication. Herdr only; standard library, JSON stdout.
+"""Explicit-address communication. Herdr and hc; standard library, JSON stdout.
 
 Exit: 0 success/observation, 1 stopped/refused, 2 usage, 3 setup/backend,
 124 timeout. Session controls are recipes in references/communication.md.

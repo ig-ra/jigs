@@ -1,8 +1,8 @@
 # Communication channel
 
 One contract for the ticket flow. Ticket policy owns content, checkpoints,
-phase order, approvals and worker ownership. Herdr is the only backend; hc is
-IGR-45. [Conformance cases and optional live command](conformance.md).
+phase order, approvals and worker ownership. An hc caller uses hc; otherwise
+Herdr is used. Saved addresses select their own backend. [Conformance cases and optional live command](conformance.md).
 
 ## Entry and identifiers
 
@@ -17,28 +17,29 @@ setup/backend, **124** timeout. STOPPED and TIMEOUT never mean completion.
 | terminal address (`address`) | self/spawn/list; terminal lifetime | Opaque routing target, quoted unchanged as `--to`; survives clear/resume/moves; replacement gets a new address |
 | display name (`name`) | label/spawn; may clear on restart | Human recognition only, never routes |
 | ticket label | label; until relabelled | Tab number; replaces only empty/numeric labels, preserves human labels |
-| conversation ID (`session`) | Native agent; changes on clear | Explicit resume identity, nullable; Codex reports CODEX_THREAD_ID |
-| view | Visible pane/tab; terminal lifetime | Spawn places it beside caller; no open/focus operation |
+| conversation ID (`session`) | Native agent; changes on clear | Explicit resume identity, nullable; Herdr Codex reports CODEX_THREAD_ID; hc has no conversation ID |
+| view | Visible pane/tab; terminal lifetime | Spawn places it beside caller; Herdr keeps focus, hc restores the previous pane |
 
 Addresses include backend, connection and stable terminal identity internally.
 Never construct/parse them, repair a name or guess a replacement. No bind file,
 backend override, fallback or automatic respawn. Caller handles a lost worker.
+Discard saved hc addresses after a known core state wipe.
 
 | Action | Arguments | Result / guarantee |
 |---|---|---|
 | self | none | Read-only caller address, even before an agent starts; independent of focus |
 | label | VALUE [--name NAME] [--to ADDRESS] | LABELED; defaults to caller; refused rename is an error after tab labelling |
-| spawn | --cwd WORKTREE --name codex-N [--placement right\|down] | SPAWNED/address; visible no-focus worker beside verified caller, right by default |
+| spawn | --cwd WORKTREE --name codex-N [--placement right\|down] | SPAWNED/address; visible worker beside verified caller, right by default; Herdr keeps focus, hc restores previous pane |
 | list | none | peers: address/name/kind/status/cwd/session/current; includes shells |
 | close | --to ADDRESS | CLOSED; ticket caller must first prove ownership and merged-head safety |
 | inspect | --to ADDRESS [--lines N] | Fresh name/kind/status/cwd/session, screen/context; name source agrees with list |
 | send | --to ADDRESS BRIEF ANSWER [--timeout S] [--interval S] | READY / STOPPED / TIMEOUT file round |
-| signal | --to ADDRESS TEXT | SUBMITTED only; shell uses pane-run, agent uses prompt |
+| signal | --to ADDRESS TEXT | SUBMITTED only; Herdr shell uses pane-run, agent uses prompt; hc uses send |
 | wait | --to ADDRESS [--timeout S] | OBSERVED / STOPPED / TIMEOUT; no input, never file-round READY |
 | answer | --to ADDRESS TEXT | Deliberate text + Enter only when blocked or idle (trust dialog may appear idle) |
 | notify | --to ADDRESS ready FILE / evidence CLAIM FILE | SENT / ALREADY_SENT / STOPPED; explicit resolved Claude recipient |
 
-Outside Herdr, list is empty for optional tk checks. Inside Herdr, failed
+Outside both backends, list is empty for optional tk checks. Inside either, failed
 identity/inventory is an error. Shell kind/session may be null; unknown activity
 stays unknown. Inspect prefers visible text when blocked, otherwise recent
 unwrapped history with visible fallback. A screen-only failure keeps the fresh
@@ -47,12 +48,14 @@ Screens are observations; long answers belong in files.
 
 ## Spawn, startup and dialogs
 
-Public spawn and Python reserve/start retry only Herdr's structured
+On Herdr, public spawn and Python reserve/start retry only its structured
 `agent_pane_busy` pre-launch refusal, waiting 0.2 seconds between attempts in
 the same pane for up to 10 seconds. Expiry raises the last native error; no
 second pane or fallback. Accepted agent startup keeps its existing timeout;
 startup blockage and other errors are never retried. Conformance item 36 covers
-the readiness retry in unit tests.
+the Herdr readiness retry in unit tests. hc reserves a plain sh via one app split,
+starts Codex with --no-daemon and disables automatic restart. hc spawn/tab
+labelling require an open Herdr app window; otherwise fail before starting anything.
 
 Create the selected worktree before spawn. Keep the existing owned worker;
 changing workers needs owner approval. Names must be codex-N. Startup blockage
@@ -82,7 +85,7 @@ The five delivery rules:
 
 1. Capture pre-send mtime/size/hash. READY requires a changed nonempty answer and two consecutive idle/done observations; stale/missing/unknown cannot prove it.
 2. Without a fresh answer, STOPPED requires 30 continuous idle/done seconds and two observations. Working/unknown resets grace; blocked stops immediately without input. Default interval: 2 seconds.
-3. Initial prompt-with-wait is capped at 10 seconds. Only structured server timeout continues observation, never a second prompt. Local subprocess timeout/other errors fail. Overall default: 1800 seconds.
+3. Initial post-delivery wait is capped at 10 seconds; hc first waits for the person's draft without a local subprocess deadline. Structured native timeout continues observation, never a second prompt. Local subprocess timeout/other errors fail. Overall default: 1800 seconds.
 4. Send/notify submit one native message argument using fixed argv. Spaces, dollars and backticks in paths stay literal data.
 5. Notify resolves a live Claude recipient, refuses blocked input and records only successful submissions. Dedupe covers file/content, actual connection/pane/session and ready/evidence message; distinct claims remain distinct. Locked atomic receipts: $TMPDIR/igr-ticket/ping-receipts.json (fallback /tmp).
 
@@ -112,7 +115,7 @@ lead address to the same active assignment. Old addresses never forward.
 - Worker reset: signal `/clear`, verify reset, then send continuation; arm watcher afterwards. Codex owns compaction; no interrupt/swap operation.
 - Effort: signal `/model`, inspect selector and use authorized answer; preserve existing inputs, verify actual result.
 - Conversation resume: inspect saved session and verified shell, then signal `codex resume ID`; never `--last`. Inspect startup; record a replacement explicitly.
-- Self-handoff: save checkpoint, stop only owned watchers; separately signal self `/clear`, then `/igr:ticket resume KEY /absolute/worktree`; end turn, no sleep/self-wait. Fresh conversation must receive the slash resume in order, reconcile real approval/checkpoint and continue without repeating handoff. Worker assignment continues; resumed lead rearms once. Plain-text resume ordering is unproven/known broken; human type-clear-and-resume fallback remains. IGR-45 must prove hc's recipe independently.
+- Self-handoff: save checkpoint, stop only owned watchers; separately signal self `/clear`, then `/igr:ticket resume KEY /absolute/worktree`; end turn, no sleep/self-wait. Fresh conversation must receive the slash resume in order, reconcile real approval/checkpoint and continue without repeating handoff. Worker assignment continues; resumed lead rearms once. Plain-text resume ordering is unproven/known broken; human type-clear-and-resume fallback remains. Live item 15 checks slash-command ordering per backend; full resume belongs to IGR-37.
 
 ## Post-merge notify authorization gate
 

@@ -145,7 +145,6 @@ def reserve(cwd, placement):
 
 
 def start(to, name, *, kind, model, effort, args):
-    scope, native = _resolve(to)
     argv = [kind, "--no-daemon"] if kind == "codex" else [kind]
     if model:
         argv += ["--model", model]
@@ -153,6 +152,7 @@ def start(to, name, *, kind, model, effort, args):
         argv += ["--effort", effort] if kind == "claude" else ["-c", f'model_reasoning_effort="{effort}"']
     argv += list(args)
     try:
+        scope, native = _resolve(to)
         _hc(["label", native["address"], f"comm.name={name}"], scope)
         _send(to, "exec " + shlex.join(argv))
         observed = _hc(["wait", native["address"], "--timeout", "45"], scope, timeout=47)

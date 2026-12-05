@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional real conformance run: live_comm.py herdr. Never run in CI."""
+"""Optional real conformance run: live_comm.py herdr|hc. Never run in CI."""
 from __future__ import annotations
 
 import json
@@ -274,8 +274,9 @@ class Run:
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if args != ["herdr"] or not comm.available():
-        print("usage: live_comm.py herdr; run inside Herdr", file=sys.stderr)
+    backend = "hc" if os.environ.get("HC_TERMINAL_ID") else "herdr"
+    if args != [backend] or not comm.available():
+        print("usage: live_comm.py herdr|hc; run inside the selected backend", file=sys.stderr)
         return 2
     started, run = time.monotonic(), Run()
     rows, leftovers = [], []

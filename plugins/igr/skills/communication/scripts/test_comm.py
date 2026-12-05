@@ -115,10 +115,11 @@ class CommunicationTests(unittest.TestCase):
             self.assertEqual(renames, tab_rename + [(["agent", "rename", PANE["pane_id"], "team-7"], SCOPE)])
             self.assertEqual(json.loads(out.getvalue()), {"result": "LABELED", "address": TARGET, "tab": shown})
 
+        tab = {**APP_VIEWS["spaces"][0]["tabs"][0], "name": "3"}
         with patch.object(comm.comm_hc, "_hc", return_value=NATIVE) as hc, \
-                patch.object(comm.comm_hc, "_app", return_value=APP_VIEWS) as app:
-            self.assertEqual(comm.label("45", HC_TARGET, "new-name")["tab"], "notes")
-        app.assert_called_once_with(["ls"], HC_SCOPE)
+                patch.object(comm.comm_hc, "_app", return_value={"spaces": [{"tabs": [tab]}]}) as app:
+            self.assertEqual(comm.label("45", HC_TARGET, "new-name")["tab"], "45")
+        self.assertEqual([c.args[0] for c in app.call_args_list], [["ls"], ["do", "tab.rename", "--id", "tab", "--name", "45"]])
         self.assertEqual(hc.call_args.args, (["label", "t2", "comm.name=new-name"], HC_SCOPE))
 
     def test_blocked_startup_returns_address_and_inspects_visible_dialog(self):
@@ -222,6 +223,10 @@ class CommunicationTests(unittest.TestCase):
             with self.assertRaisesRegex(comm.CommError, "not blocked or idle"):
                 comm.answer(HC_TARGET, "1")
             self.assertEqual(hc.call_count, 1)
+
+        with patch.object(comm.comm_hc, "_hc", side_effect=comm.CommError("terminal lost", 1)):
+            result = comm.start(HC_TARGET, "codex-45")
+        self.assertEqual(result, {"result": "STOPPED", "reason": "terminal lost", "address": HC_TARGET})
 
     def test_hc_closed_window_refuses_before_creation_or_labelling(self):
         with tempfile.TemporaryDirectory() as folder, \
