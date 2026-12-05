@@ -274,13 +274,24 @@ class CommunicationTests(unittest.TestCase):
         self.assertEqual({key: inspected[key] for key in worker if key != "current"},
                          {key: value for key, value in worker.items() if key != "current"})
 
+        summary = {"address": "t2", "name": "original", "agent": "codex", "state": "live",
+                   "status": "working", "turn": 1, "cwd": "/old"}
+        shell_summary = {"address": "t1", "agent": "zsh", "state": "live", "turn": 0, "cwd": "/launch"}
+        shell_native = {"address": "t1", "state": "live", "cwd": "/launch",
+                        "name": None, "labels": {}, "status": None,
+                        "foreground": {"argv": ["/bin/zsh", "-l"], "cwd": "/shell/current"}}
         with patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
-                patch.object(comm.comm_hc, "_hc", side_effect=[NATIVE, {"terminals": [NATIVE]}, NATIVE, {"text": "Context 74% left"}]):
-            worker = comm.list_peers()[0]
+                patch.object(comm.comm_hc, "_hc", side_effect=[NATIVE,
+                    {"hidden_finished": 0, "terminals": [summary, shell_summary]}, NATIVE, shell_native,
+                    NATIVE, {"text": "Context 74% left"}]):
+            worker, shell = comm.list_peers()
             inspected = comm.inspect(HC_TARGET)
         self.assertEqual((worker["address"], worker["current"], worker["name"], worker["session"], worker["cwd"]),
                          (HC_TARGET, True, "codex-45", None, "/ticket"))
         self.assertEqual((inspected["kind"], inspected["status"], inspected["context"]), ("codex", "working", 74))
+        self.assertEqual(shell, {"address": comm.encode_address("hc", HC_SCOPE, "t1"), "name": None,
+                                "kind": None, "status": "unknown", "session": None,
+                                "cwd": "/shell/current", "current": False})
         for lost in ({**NATIVE, "state": "finished"}, comm.CommError("hc: no terminal t2", 1, "not_found")):
             with self.subTest(lost=lost), patch.object(comm.comm_hc, "_hc", side_effect=[lost]):
                 with self.assertRaisesRegex(comm.CommError, "address has no unique live terminal; inspect the saved session") as error:

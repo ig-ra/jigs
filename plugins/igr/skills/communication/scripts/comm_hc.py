@@ -70,8 +70,10 @@ def self_address():
 def list_peers():
     own = self_address()
     scope, _ = endpoint(own, "hc")
+    # CLI ls rows are summaries; get supplies comm.name, status and foreground cwd.
+    natives = (_hc(["get", n["address"]], scope) for n in _hc(["ls"], scope)["terminals"])
     return [{**_record(n, scope), "current": address("hc", scope, n["address"]) == own}
-            for n in _hc(["ls"], scope)["terminals"] if n["state"] == "live"]
+            for n in natives if n["state"] == "live"]
 
 
 def inspect(to, lines=80):
