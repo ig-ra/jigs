@@ -1,174 +1,118 @@
 # Communication channel
 
-Communication mechanics live here; ticket policy owns task content, checkpoints,
-phase order and approvals. Use the existing visible worker on its selected
-worktree. Changing workers requires owner approval. Herdr is the only backend;
-hc belongs to IGR-45. There is no plain-terminal backend.
+One contract for the ticket flow. Ticket policy owns content, checkpoints,
+phase order, approvals and worker ownership. Herdr is the only backend; hc is
+IGR-45. [Conformance cases and optional live command](conformance.md).
 
 ## Entry and identifiers
 
-Invoke `python3 /absolute/plugin/skills/communication/scripts/comm.py ACTION ...`.
-Use the installed canonical checkout; the authorization gate below pins its exact path.
-The `tk-comm` shortcut uses the same actions; its setup is beside `tk` in the
-[ticket skill](../../ticket/SKILL.md). Callbacks retain the full canonical Python command below.
-The Python module returns values without printing; the CLI emits JSON on stdout,
-errors/native failure details on stderr. Exits: 0 success/observation, 1
-stopped/refused, 2 usage, 3 setup/backend, 124 timeout.
+`python3 /absolute/plugin/skills/communication/scripts/comm.py ACTION ...`
+uses the installed canonical checkout; `tk-comm` exposes the same CLI. Python
+returns values; CLI prints JSON to stdout and errors/native details to stderr.
+Exits: **0** success/observation, **1** stopped/refused, **2** usage, **3**
+setup/backend, **124** timeout. STOPPED and TIMEOUT never mean completion.
 
-An agent runs in a **terminal** (a Herdr pane today). Lead and worker are ticket
-roles, not identifiers. These are the identifiers comm works with:
-
-| Term | What it is | Set by | Lifetime | Used for | JSON key |
-|---|---|---|---|---|---|
-| terminal address | Opaque comm target for the terminal | `self`, `spawn`, `list` | The terminal's life; survives `/clear`, resume and pane moves | Every `--to`; callbacks | `address` |
-| display name | What a human reads, e.g. `igr-44`, `codex-44` | `label --name`, `spawn --name` | Until refused, or cleared by `/clear` or a restart | Recognising the pane; never routes | `name` |
-| ticket label | The ticket number on the tab | `label VALUE`, only over an empty or numeric label | Until relabelled; a label a human typed is kept | Recognising the tab | none |
-| conversation ID | The agent's conversation, for explicit resume | The agent (codex reports `CODEX_THREAD_ID`) | Changes at every `/clear` | Resume after the terminal is gone | `session` is the native value and may be null |
-| view | How a human sees the terminal: a pane in a tab today | `spawn` places it beside the caller | The terminal's life | Watching; comm cannot open or focus it | none |
-
-Pass a terminal address unchanged as `--to ADDRESS`, quoted as one shell argument.
-Never construct or parse it: it holds the backend, connection scope and stable
-terminal identity, and comm resolves the current pane on each call. A replaced
-terminal gets a new address. There is no bind file, name-repair step, backend
-override or silent fallback. A missing terminal is an error: comm never respawns
-on its own; the caller decides (the ticket flow asks its human).
-
-| Action | CLI arguments | Result |
+| Identifier | Source and lifetime | Meaning |
 |---|---|---|
-| self | none | Read-only caller address; works before an agent starts |
-| label | VALUE [--name NAME] [--to ADDRESS] | Ticket label, then optional display name (rules in the identifier table); defaults to caller |
-| spawn | --cwd WORKTREE --name codex-N [--placement right\|down] | Visible named Codex worker beside caller; default right; returns address |
-| list | none | Peers including shells, cwd, kind, status, session and addresses |
-| close | --to ADDRESS | Close that terminal; ticket caller first proves ownership/merged-head safety |
-| inspect | --to ADDRESS [--lines N] | Resolved kind/session/cwd/status; screen/context or null, with screen_error if reading fails |
-| send | --to ADDRESS BRIEF ANSWER [--timeout S] [--interval S] | File-round READY, STOPPED or TIMEOUT |
-| signal | --to ADDRESS TEXT | Submission only, without waiting |
-| wait | --to ADDRESS [--timeout S] | Observation only; never file-round READY |
-| answer | --to ADDRESS TEXT | Deliberate dialog text followed by Enter; only when blocked or idle (a trust dialog can report idle) |
-| notify | --to ADDRESS ready FILE | Resolved-lead notification; SENT/ALREADY_SENT/STOPPED |
-| notify | --to ADDRESS evidence CLAIM FILE | Interim evidence notice, independently deduplicated |
+| terminal address (`address`) | self/spawn/list; terminal lifetime | Opaque routing target, quoted unchanged as `--to`; survives clear/resume/moves; replacement gets a new address |
+| display name (`name`) | label/spawn; may clear on restart | Human recognition only, never routes |
+| ticket label | label; until relabelled | Tab number; replaces only empty/numeric labels, preserves human labels |
+| conversation ID (`session`) | Native agent; changes on clear | Explicit resume identity, nullable; Codex reports CODEX_THREAD_ID |
+| view | Visible pane/tab; terminal lifetime | Spawn places it beside caller; no open/focus operation |
 
-`list` returns no peers outside Herdr, preserving optional tk pane checks; that
-is capability absence, not another backend. Inside Herdr, unreadable caller
-identity or inventory is an error; reconcile the saved session. Shell peers have no
-agent kind; `session` is the native conversation ID or null when unavailable.
-Unknown activity remains unknown. `inspect` reads visible text when blocked or
-when recent unwrapped history is empty; normal footer/context reads are retained.
-If only a screen read fails, `inspect` keeps the resolved record with null screen/context and a `screen_error`; resolution or inventory failures remain hard errors.
-Short UI snapshots do not replace long answers in files.
+Addresses include backend, connection and stable terminal identity internally.
+Never construct/parse them, repair a name or guess a replacement. No bind file,
+backend override, fallback or automatic respawn. Caller handles a lost worker.
+
+| Action | Arguments | Result / guarantee |
+|---|---|---|
+| self | none | Read-only caller address, even before an agent starts; independent of focus |
+| label | VALUE [--name NAME] [--to ADDRESS] | LABELED; defaults to caller; refused rename is an error after tab labelling |
+| spawn | --cwd WORKTREE --name codex-N [--placement right\|down] | SPAWNED/address; visible no-focus worker beside verified caller, right by default |
+| list | none | peers: address/name/kind/status/cwd/session/current; includes shells |
+| close | --to ADDRESS | CLOSED; ticket caller must first prove ownership and merged-head safety |
+| inspect | --to ADDRESS [--lines N] | Fresh name/kind/status/cwd/session, screen/context; name source agrees with list |
+| send | --to ADDRESS BRIEF ANSWER [--timeout S] [--interval S] | READY / STOPPED / TIMEOUT file round |
+| signal | --to ADDRESS TEXT | SUBMITTED only; shell uses pane-run, agent uses prompt |
+| wait | --to ADDRESS [--timeout S] | OBSERVED / STOPPED / TIMEOUT; no input, never file-round READY |
+| answer | --to ADDRESS TEXT | Deliberate text + Enter only when blocked or idle (trust dialog may appear idle) |
+| notify | --to ADDRESS ready FILE / evidence CLAIM FILE | SENT / ALREADY_SENT / STOPPED; explicit resolved Claude recipient |
+
+Outside Herdr, list is empty for optional tk checks. Inside Herdr, failed
+identity/inventory is an error. Shell kind/session may be null; unknown activity
+stays unknown. Inspect prefers visible text when blocked, otherwise recent
+unwrapped history with visible fallback. A screen-only failure keeps the fresh
+record with null screen/context and screen_error; resolution failures stay hard.
+Screens are observations; long answers belong in files.
 
 ## Spawn, startup and dialogs
 
-Worktree creation belongs to ticket start, before spawn. Spawn uses the verified
-caller pane, the selected cwd and no-focus. Placement defaults to `right`; use
-`--placement down` when requested. Returned native IDs are read from JSON internally. The worker
-presentation name is `codex-<N>`, beginning with a lowercase letter; the returned
-address, not that name, routes later calls. A refused rename leaves the tab labelled and returns comm's normal error.
+Public spawn and Python reserve/start retry only Herdr's structured
+`agent_pane_busy` pre-launch refusal, waiting 0.2 seconds between attempts in
+the same pane for up to 10 seconds. Expiry raises the last native error; no
+second pane or fallback. Accepted agent startup keeps its existing timeout;
+startup blockage and other errors are never retried. Conformance item 36 covers
+the readiness retry in unit tests.
 
-A blocked startup returns STOPPED (exit 1), its worker address and the native
-reason. Continue with that same worker: inspect, answer an authorized dialog,
-then wait and inspect again; do not spawn another worker. Inspect before the
-first dispatch: a fresh-worktree trust modal can report idle.
-A stopped/blocked result grants no trust or approval. For an authorized dialog,
-use `answer`, then observation-only `wait` in the background and inspect again.
-It sends text and Enter deliberately through the pane. Ordinary prompts refused
-while blocked never fall back to raw keys. Waiting sends no keys; Escape can
-interrupt an answer. Chat questions also require inspection and an answer, not a
-claim that the assignment finished. A reply to a chat question is a new file
-round on the same answer path, not a bare signal.
+Create the selected worktree before spawn. Keep the existing owned worker;
+changing workers needs owner approval. Names must be codex-N. Startup blockage
+returns STOPPED/address/native reason: inspect that same worker, answer only an
+authorized dialog, wait in the background and inspect again. Inspect before
+first dispatch: idle can hide a trust dialog. No blocked result authorizes an
+approval or raw-key fallback. Chat questions require a new file round on the
+same answer path. Wait sends no keys; Escape can interrupt an answer.
+
+Python-only reserve/start supports kind, model, effort and native launch args
+for the optional live conformance run; the public worker CLI stays unchanged.
 
 ## File rounds and caller harness
 
-The caller supplies durable absolute brief/answer paths; the channel builds one
-literal pointer message using list argv, never shell evaluation. Do not inline a
-brief with shell `cat` expansion. Put the callback below in the brief as needed.
+Use durable absolute brief/answer paths. Send constructs one literal pointer
+message with argv, never shell expansion. Run send through the caller harness's
+background facility, retain its task identity and end the turn. Collect its
+result only after the matching harness completion event, using that harness's
+result reader; then inspect and read the answer. Do not poll or sleep while
+waiting. Cancel only owned tasks. Python supplies no substitute.
 
-Run `send` with the caller harness's background facility (for example Claude
-Bash's `run_in_background`), retain that task's ID, then end the caller turn.
-Read its completion through that same harness (for example TaskOutput); inspect
-the worker and read the answer on wake. Cancel only owned watcher/wait tasks
-through the actual harness (for example TaskStop). Python supplies no substitute
-for those facilities. Submission alone does not prove the recipient started or
-read the message.
+Claude Code recipe: Bash `run_in_background`, retain the task ID and end the
+turn; wait for the matching task-notification, then use Read once on its
+output-file. Cancel owned tasks with TaskStop.
 
-All five file-round/delivery properties are retained:
+The five delivery rules:
 
-1. Capture the answer's pre-send mtime, size and hash. READY needs a changed,
-   nonempty answer plus two consecutive idle/done observations. Missing, stale
-   or unknown cannot establish READY.
-2. Without a fresh answer, STOPPED needs 30 continuous seconds idle/done plus two
-   observations. Working/unknown resets grace; blocked returns immediately with
-   no input. Default observation interval is 2 seconds.
-3. Initial native prompt-with-wait is capped at 10 seconds. Only the structured
-   server timeout continues answer observation, without a second prompt. Local
-   subprocess timeout and other structured errors remain failures. The overall
-   send deadline defaults to 1800 seconds; timeout is not success.
-4. Send and notify construct one native message argument with fixed argv. Literal
-   spaces, backticks and dollar signs in paths remain data, not shell syntax.
-5. Notify verifies the resolved live recipient is Claude, refuses blocked input,
-   and records only successful submissions. Dedup includes file/content, actual
-   connection/pane/session and emitted ready/evidence message. Receipt locking
-   and atomic writes stay under `$TMPDIR/igr-ticket/ping-receipts.json` (fallback
-   `/tmp/igr-ticket`). Distinct evidence claims cannot suppress each other.
+1. Capture pre-send mtime/size/hash. READY requires a changed nonempty answer and two consecutive idle/done observations; stale/missing/unknown cannot prove it.
+2. Without a fresh answer, STOPPED requires 30 continuous idle/done seconds and two observations. Working/unknown resets grace; blocked stops immediately without input. Default interval: 2 seconds.
+3. Initial prompt-with-wait is capped at 10 seconds. Only structured server timeout continues observation, never a second prompt. Local subprocess timeout/other errors fail. Overall default: 1800 seconds.
+4. Send/notify submit one native message argument using fixed argv. Spaces, dollars and backticks in paths stay literal data.
+5. Notify resolves a live Claude recipient, refuses blocked input and records only successful submissions. Dedupe covers file/content, actual connection/pane/session and ready/evidence message; distinct claims remain distinct. Locked atomic receipts: $TMPDIR/igr-ticket/ping-receipts.json (fallback /tmp).
 
-A prior receipt may return ALREADY_SENT without sending again, even if the lead
-is now blocked. It proves neither current delivery nor recipient reading.
-
-Handle structured delivery failures by inspecting before sending anything else.
-`agent_prompt_stalled` means no activity was observed, not proof no bytes arrived.
-Do not blindly resend after a timeout, interruption or refusal. Continue the
-existing assignment: inspect, answer an authorized question/dialog, observe with
-`wait`, and read/verify the saved answer. Bare wait reports lifecycle settling
-(idle, done or blocked); it cannot reconstruct a lost send's freshness proof.
-Do not replace initial send-with-wait with immediate standalone wait: initial
-idle can false-fire. Do not wait on the answer file alone: it misses blockage.
+ALREADY_SENT may reflect an old successful receipt even if currently blocked;
+it proves neither current delivery nor reading. Submission alone proves neither
+turn start nor message reading. Inspect structured failures before more input:
+agent_prompt_stalled/timeout/interruption do not prove non-delivery. Never blindly
+resend. Wait cannot recover lost freshness proof; initial standalone wait can
+false-fire on idle; answer-file-only polling misses blockage.
 
 ## Callbacks and recovery
 
-The lead obtains its own terminal address with `self` and supplies it in the active brief:
-
-```text
-python3 /absolute/plugin/skills/communication/scripts/comm.py notify --to <opaque-lead-address> ready /absolute/worktree/igr/answer.md
-python3 /absolute/plugin/skills/communication/scripts/comm.py notify --to <opaque-lead-address> evidence C44-NEW /absolute/worktree/igr/evidence-requests.md
-```
-
-The command path is the canonical checkout's, exactly as in the authorization
-gate below; never the skill base directory or a worktree copy, which the allow
-rule does not match. The worker does not need self to notify. Notifications are file-read hints, not
-approval or task authority. A failed callback leaves the answer intact. Inspect
-an unavailable recipient's connection/terminal and saved session; do not diagnose
-it solely as a missing name, repair names or guess another recipient.
-
-The ticket's files record the worker terminal address,
-assignment/active brief and answer paths. The caller owns that checkpoint; comm
-neither writes nor parses it. Clear/fork in the same terminal keeps its address.
-If the lead terminal was replaced, inspect the recorded worker and read any
-completed answer first. For active work, update the active brief's callback to
-the new lead's terminal address from `self` and `signal --to <worker-address> "Reply to <new-lead-address>; continue the same assignment"`.
-Do not resend the assignment. An old in-flight address does not auto-forward.
-If the worker is unreachable, report the reconciliation failure.
+Lead gets self and embeds its full canonical command/address in the brief:
+`python3 /Users/igorr/my/dev-tools/jigs/plugins/igr/skills/communication/scripts/comm.py notify --to ADDRESS ready /absolute/answer.md` or
+`python3 /Users/igorr/my/dev-tools/jigs/plugins/igr/skills/communication/scripts/comm.py notify --to ADDRESS evidence CLAIM /absolute/evidence.md`.
+The command path must be the canonical checkout's, spelled exactly as in the
+authorization gate below, never the skill base directory or a worktree copy:
+the Codex allow rule matches only that spelling. The worker needs
+no self call. Notices are file hints, never task/approval authority. Failed
+callbacks leave files intact. Saved ticket files own address/assignment/paths;
+comm does not parse checkpoints. On lead replacement, inspect the saved worker
+and completed answer, update the active brief's callback, then signal the new
+lead address to the same active assignment. Old addresses never forward.
 
 ## Runtime recipes
 
-- Reset the same worker at the ticket's reset checkpoint with
-  `signal --to <worker-address> /clear`; inspect, then send the next brief or continuation.
-  Codex owns its own compaction; there is no compact/interrupt/swap operation.
-- Effort: `signal --to <worker-address> /model`, inspect the runtime selector and
-  use the authorized `answer` path for its model/effort choice when blocked.
-  Retain existing model/effort inputs; no new settings. Inspect the result rather
-  than assuming a submitted slash command changed the runtime.
-- Resume: inspect the saved terminal/session. Only at a verified shell use
-  `signal --to <worker-address> "codex resume <conversation-id>"`; signal uses
-  the pane-run path for a shell. Never resume with `--last`. Inspect startup and
-  reuse the existing checkpoint; record a replacement terminal explicitly.
-- Handoff: save the checkpoint and dispose only owned watchers under the existing
-  resume policy. Read `self`, then separately submit
-  `signal --to <self-address> /clear` and
-  `signal --to <self-address> "/igr:ticket resume <KEY> <absolute-worktree>"`.
-  End the turn. Both submit without waiting; no sleep or self-wait. The existing
-  human type-clear-and-resume fallback in the visible Herdr pane remains.
-  IGR-45 must verify its own hc recipe; these two submissions do not prove hc
-  ordering and require no ticket-policy change when that backend arrives.
+- Worker reset: signal `/clear`, verify reset, then send continuation; arm watcher afterwards. Codex owns compaction; no interrupt/swap operation.
+- Effort: signal `/model`, inspect selector and use authorized answer; preserve existing inputs, verify actual result.
+- Conversation resume: inspect saved session and verified shell, then signal `codex resume ID`; never `--last`. Inspect startup; record a replacement explicitly.
+- Self-handoff: save checkpoint, stop only owned watchers; separately signal self `/clear`, then `/igr:ticket resume KEY /absolute/worktree`; end turn, no sleep/self-wait. Fresh conversation must receive the slash resume in order, reconcile real approval/checkpoint and continue without repeating handoff. Worker assignment continues; resumed lead rearms once. Plain-text resume ordering is unproven/known broken; human type-clear-and-resume fallback remains. IGR-45 must prove hc's recipe independently.
 
 ## Post-merge notify authorization gate
 
