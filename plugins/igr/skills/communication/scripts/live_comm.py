@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional real conformance run: live_comm.py herdr. Never run in CI."""
+"""Optional real conformance run: live_comm.py herdr|hc. Never run in CI."""
 from __future__ import annotations
 
 import json
@@ -56,10 +56,13 @@ def screen_text(record):
 
 
 def handoff_complete(screen, old_sentinel):
+    # Claude redraws its native banner on clear without erasing hc's old text.
+    screen = re.split(r"(?m)^[ \t]*▐▛███▛█[ \t]+Claude Code v\d[^\n]*", screen)[-1]
     prompts = inputs(screen)
+    compact = re.sub(r"\s+", "", screen)
     return (len(prompts) >= 2 and all(matches_input(p, expected) for p, expected in zip(prompts, ("/clear", "/context")))
-            and "Context Usage" in screen.split("❯ /context", 1)[-1]
-            and old_sentinel not in re.sub(r"\s+", "", screen))
+            and "ContextUsage" in compact.split("❯/context", 1)[-1]
+            and old_sentinel not in compact)
 
 
 def cli(*args):
@@ -68,7 +71,7 @@ def cli(*args):
 
 def refused(address):
     result = subprocess.run(cli("inspect", "--to", address), capture_output=True, text=True, timeout=15)
-    return result.returncode == 1 and "no unique live terminal" in result.stderr
+    return result.returncode == 1 and comm.LOST_TERMINAL in result.stderr
 
 
 class Run:
@@ -104,8 +107,11 @@ class Run:
             time.sleep(1)
 
     def reserve(self):
-        address = comm.reserve(self.folder)["address"]
+        result = comm.reserve(self.folder)
+        address = result["address"]
         self.owned.add(address)  # Before start: failures still belong to this run.
+        if result["result"] != "RESERVED":
+            raise GuardStop(str(result))
         return address, self.view(address)
 
     def start(self, address, kind, name, args):
@@ -180,7 +186,8 @@ class Run:
         question.write_text(f"Ask exactly: {question_text}\nDo not write the answer file. End this turn and wait for my reply.")
         stopped = comm.send(worker, str(question), str(answer), timeout=120)
         screen = screen_text(self.view(worker))
-        if not (stopped["result"] == "STOPPED" and question_text in screen and not answer.exists()):
+        if not (stopped["result"] == "STOPPED"
+                and re.sub(r"\s+", "", question_text) in re.sub(r"\s+", "", screen) and not answer.exists()):
             raise AssertionError(json.dumps({"send": stopped, "screen": screen, "answer_exists": answer.exists()}))
         reply.write_text(f'The choice is {nonce}. Write only JSON {{"reply":"{nonce}"}} to the answer file; stop.')
         ready = comm.send(worker, str(reply), str(answer), timeout=120)
@@ -236,7 +243,7 @@ class Run:
         comm.close(worker)
         out, err = self.sender.communicate(timeout=30)
         self.owned.remove(worker)
-        self.check((30,), self.sender.returncode == 1 and "no unique live terminal" in out + err and refused(worker)
+        self.check((30,), self.sender.returncode == 1 and comm.LOST_TERMINAL in out + err and refused(worker)
                    and {p["address"] for p in comm.list_peers() if p["cwd"] == str(self.folder)} == {recipient}, out + err)
 
     def cleanup(self):
@@ -274,8 +281,9 @@ class Run:
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if args != ["herdr"] or not comm.available():
-        print("usage: live_comm.py herdr; run inside Herdr", file=sys.stderr)
+    backend = "hc" if os.environ.get("HC_TERMINAL_ID") else "herdr"
+    if args != [backend] or not comm.available():
+        print("usage: live_comm.py herdr|hc; run inside the selected backend", file=sys.stderr)
         return 2
     started, run = time.monotonic(), Run()
     rows, leftovers = [], []

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -14,12 +15,28 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+
+def setUpModule():
+    identity = patch.dict(os.environ, {"HC_TERMINAL_ID": ""})
+    identity.start()
+    unittest.addModuleCleanup(identity.stop)
+
+
 SPEC = importlib.util.spec_from_file_location("comm", Path(__file__).with_name("comm.py"))
 comm = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(comm)
 SCOPE = "/synthetic/herdr.sock"
 TARGET = comm._address(SCOPE, "term-worker")
 PANE = {"pane_id": "w1:p2", "terminal_id": "term-worker"}
+
+HC_SCOPE = "/synthetic/hc.sock"
+HC_TARGET = comm.encode_address("hc", HC_SCOPE, "t2")
+NATIVE = {"address": "t2", "state": "live", "name": "original", "labels": {"comm.name": "codex-45"},
+          "status": {"app": "codex", "state": "working"}, "cwd": "/old",
+          "foreground": {"cwd": "/ticket", "argv": ["codex", "--no-daemon"]}}
+
+APP_VIEWS = {"spaces": [{"tabs": [{"id": "tab", "name": "notes", "terminals": [
+    {"terminal": "t2", "pane": "lead"}, {"terminal": "t9", "pane": "last"}]}]}]}
 
 
 class FakeClock:
@@ -98,6 +115,13 @@ class CommunicationTests(unittest.TestCase):
             self.assertEqual(renames, tab_rename + [(["agent", "rename", PANE["pane_id"], "team-7"], SCOPE)])
             self.assertEqual(json.loads(out.getvalue()), {"result": "LABELED", "address": TARGET, "tab": shown})
 
+        tab = {**APP_VIEWS["spaces"][0]["tabs"][0], "name": "3"}
+        with patch.object(comm.comm_hc, "_hc", return_value=NATIVE) as hc, \
+                patch.object(comm.comm_hc, "_app", return_value={"spaces": [{"tabs": [tab]}]}) as app:
+            self.assertEqual(comm.label("45", HC_TARGET, "new-name")["tab"], "45")
+        self.assertEqual([c.args[0] for c in app.call_args_list], [["ls"], ["do", "tab.rename", "--id", "tab", "--name", "45"]])
+        self.assertEqual(hc.call_args.args, (["label", "t2", "comm.name=new-name"], HC_SCOPE))
+
     def test_blocked_startup_returns_address_and_inspects_visible_dialog(self):
         for placement_args, direction in (([], "right"), (["--placement", "down"], "down")):
             with self.subTest(placement=direction), tempfile.TemporaryDirectory() as folder:
@@ -161,6 +185,94 @@ class CommunicationTests(unittest.TestCase):
                 comm.answer(TARGET, "1")
             api.assert_not_called()
 
+        started = False
+        worker_cwd = "/launch"
+        def app_reply(command, *args):
+            nonlocal worker_cwd
+            if command == ["ls"]:
+                return APP_VIEWS
+            if command == ["status"]:
+                return {"focused_pane": "previous"}
+            if command[:2] == ["do", "terminal.open"]:
+                worker_cwd = command[command.index("--folder") + 1]
+                return {"terminal": "t3", "pane": "worker"}
+            return {"ok": True}
+        def hc_reply(command, *args, **kwargs):
+            nonlocal started
+            if command == ["get", "t2"]:
+                return NATIVE
+            if command[0] == "get":
+                return {**NATIVE, "address": "t3", "cwd": worker_cwd, "foreground": None,
+                        "status": {"app": "codex", "state": "blocked"} if started else None}
+            if command[0] == "send":
+                started = True
+            return {"reason": "status"} if command[0] == "wait" else {}
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_app", side_effect=app_reply) as app, \
+                patch.object(comm.comm_hc, "_hc", side_effect=hc_reply) as hc:
+            reserved = comm.reserve(Path(folder), "down")
+            self.assertEqual((reserved["kind"], reserved["session"], reserved["cwd"]),
+                             (None, None, str(Path(folder).resolve())))
+            result = comm.start(reserved["address"], "codex-45", model="latest-luna", effort="low", args=("--sandbox", "workspace-write"))
+        self.assertEqual((result["result"], result["address"], result["status"]), ("STOPPED", reserved["address"], "blocked"))
+        self.assertEqual(app.call_args_list[2].args, (["do", "pane.focus", "--pane", "lead"], HC_SCOPE))
+        split = app.call_args_list[3].args[0]
+        self.assertEqual(split[:6], ["do", "terminal.open", "--place", "down", "--folder", str(Path(folder).resolve())])
+        self.assertEqual(json.loads(split[-1]), ["env", "-u", "ENV", "/bin/sh", "-i"])
+        self.assertEqual(app.call_args.args, (["do", "pane.focus", "--pane", "previous"], HC_SCOPE))
+        commands = [c.args[0] for c in hc.call_args_list]
+        self.assertEqual(commands.count(["get", "t2"]), 1)
+        self.assertIn(["keep", "t3", "--off"], commands)
+        launched = next(c for c in commands if c[0] == "send")
+        self.assertEqual(shlex.split(launched[-1]), ["exec", "codex", "--no-daemon", "--model", "latest-luna", "-c", 'model_reasoning_effort="low"', "--sandbox", "workspace-write"])
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", return_value=NATIVE), \
+                patch.object(comm.comm_hc, "_app", side_effect=[APP_VIEWS, {"focused_pane": "previous"},
+                    {"ok": True}, {"terminal": "t3", "pane": "worker"}, comm.CommError("focus failed")]):
+            result = comm.spawn(Path(folder), "codex-45")
+        self.assertEqual((result["result"], result["address"], result["reason"]),
+                         ("STOPPED", comm.encode_address("hc", HC_SCOPE, "t3"), "focus failed"))
+
+        with patch.object(comm.comm_hc, "_hc", return_value={**NATIVE, "status": {"app": "codex", "state": "blocked"}}) as hc:
+            comm.answer(HC_TARGET, "--literal")
+            self.assertEqual(hc.call_args.args[0], ["send", "--force", "--", "t2", "--literal"])
+        with patch.object(comm.comm_hc, "_hc", side_effect=[NATIVE, {"reason": "timeout"}]) as hc:
+            self.assertEqual(comm.wait(HC_TARGET, 1), {"result": "TIMEOUT"})
+            self.assertEqual([c.args[0][0] for c in hc.call_args_list], ["get", "wait"])
+        with patch.object(comm.comm_hc, "_hc", return_value=NATIVE) as hc:
+            with self.assertRaisesRegex(comm.CommError, "not blocked or idle"):
+                comm.answer(HC_TARGET, "1")
+            self.assertEqual(hc.call_count, 1)
+
+        with patch.object(comm.comm_hc, "_hc", side_effect=comm.CommError("terminal lost", 1)):
+            result = comm.start(HC_TARGET, "codex-45")
+        self.assertEqual(result, {"result": "STOPPED", "reason": "terminal lost", "address": HC_TARGET})
+
+    def test_hc_closed_window_refuses_before_creation_or_labelling(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", return_value=NATIVE) as hc, \
+                patch.object(comm.comm_hc, "_app", side_effect=comm.CommError("no app socket")) as app:
+            for action in (lambda: comm.spawn(Path(folder), "codex-45"), lambda: comm.label("45", HC_TARGET, "new")):
+                with self.assertRaisesRegex(comm.CommError, "Herdr app window not open; open it and retry"):
+                    action()
+            self.assertTrue(all(c.args[0] == ["ls"] for c in app.call_args_list))
+            self.assertTrue(all(c.args[0][0] == "get" for c in hc.call_args_list))
+
+    def test_hc_close_kills_and_reaps_without_app_or_removes_finished(self):
+        finished = {**NATIVE, "state": "finished"}
+        for state in ("live", "finished"):
+            responses = [NATIVE, finished, {}] if state == "live" else [finished, {}]
+            with self.subTest(state=state), \
+                    patch.object(comm.comm_hc, "_app", side_effect=comm.CommError("no app socket")), \
+                    patch.object(comm.comm_hc, "_hc", side_effect=responses) as hc:
+                self.assertEqual(comm.close(HC_TARGET), {"result": "CLOSED", "address": HC_TARGET})
+            expected = [["get", "t2"]] + ([["kill", "t2"]] if state == "live" else []) + [["rm", "t2"]]
+            self.assertEqual([c.args[0] for c in hc.call_args_list], expected)
+
     def test_inventory_keeps_latest_pane_state_and_normalizes_sessions(self):
         own = {"pane_id": "w1:p1", "terminal_id": "term-self", "agent_session": None}
         old = {**PANE, "name": "codex-44", "agent": "claude", "agent_status": "idle",
@@ -183,6 +295,35 @@ class CommunicationTests(unittest.TestCase):
         self.assertTrue(caller["current"])
         self.assertEqual({key: inspected[key] for key in worker if key != "current"},
                          {key: value for key, value in worker.items() if key != "current"})
+
+        summary = {"address": "t2", "name": "original", "agent": "codex", "state": "live",
+                   "status": "working", "turn": 1, "cwd": "/old"}
+        shell_summary = {"address": "t1", "agent": "zsh", "state": "live", "turn": 0, "cwd": "/launch"}
+        shell_native = {"address": "t1", "state": "live", "cwd": "/launch",
+                        "name": None, "labels": {}, "status": None,
+                        "foreground": {"argv": ["/bin/zsh", "-l"], "cwd": "/shell/current"}}
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", side_effect=[NATIVE,
+                    {"hidden_finished": 0, "terminals": [summary, shell_summary]}, NATIVE, shell_native,
+                    NATIVE, {"text": "Context 74% left"}]):
+            worker, shell = comm.list_peers()
+            inspected = comm.inspect(HC_TARGET)
+        self.assertEqual((worker["address"], worker["current"], worker["name"], worker["session"], worker["cwd"]),
+                         (HC_TARGET, True, "codex-45", None, "/ticket"))
+        self.assertEqual((inspected["kind"], inspected["status"], inspected["context"]), ("codex", "working", 74))
+        self.assertEqual(shell, {"address": comm.encode_address("hc", HC_SCOPE, "t1"), "name": None,
+                                "kind": None, "status": "unknown", "session": None,
+                                "cwd": "/shell/current", "current": False})
+        for lost in ({**NATIVE, "state": "finished"}, comm.CommError("hc: no terminal t2", 1, "not_found")):
+            with self.subTest(lost=lost), patch.object(comm.comm_hc, "_hc", side_effect=[lost]):
+                with self.assertRaisesRegex(comm.CommError, "address has no unique live terminal; inspect the saved session") as error:
+                    comm.inspect(HC_TARGET)
+            self.assertEqual(error.exception.code, 1)
+        unavailable = comm.CommError("hc: unavailable", 3, "unavailable")
+        with patch.object(comm.comm_hc, "_hc", side_effect=unavailable):
+            with self.assertRaises(comm.CommError) as error:
+                comm.inspect(HC_TARGET)
+        self.assertIs(error.exception, unavailable)
 
     def test_python_bootstrap_keeps_cheap_start_arguments(self):
         with tempfile.TemporaryDirectory() as folder, \
@@ -207,6 +348,11 @@ class CommunicationTests(unittest.TestCase):
             with self.assertRaisesRegex(comm.CommError, "broken inventory"):
                 comm.list_peers()
 
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "HC_TERMINAL_SOCKET": HC_SCOPE}), \
+                patch.object(comm.comm_hc, "_hc", side_effect=comm.CommError("broken hc inventory")):
+            with self.assertRaisesRegex(comm.CommError, "broken hc inventory"):
+                comm.list_peers()
+
     def test_structured_error_code_and_local_timeout_are_distinct(self):
         response = Mock(returncode=1, stderr=json.dumps({"error": {"code": "agent_blocked", "message": "timeout-agent blocked"}}), stdout="")
         with patch.object(comm.subprocess, "run", return_value=response):
@@ -216,6 +362,17 @@ class CommunicationTests(unittest.TestCase):
         with patch.object(comm.subprocess, "run", side_effect=subprocess.TimeoutExpired(["herdr", "--timeout"], 1)):
             with self.assertRaises(comm.CommError) as error:
                 comm._herdr(["--timeout", "1000"], SCOPE)
+        self.assertIsNone(error.exception.source_code)
+
+        response.stdout, response.stderr = json.dumps({"error": {"kind": "blocked", "message": "refused"}}), ""
+        with patch.object(comm.comm_hc.subprocess, "run", return_value=response) as run:
+            with self.assertRaises(comm.CommError) as error:
+                comm.comm_hc._hc(["get", "t2"], HC_SCOPE)
+        self.assertEqual(error.exception.source_code, "blocked")
+        self.assertEqual(run.call_args.kwargs["env"]["HC_SOCKET"], HC_SCOPE)
+        with patch.object(comm.comm_hc.subprocess, "run", side_effect=subprocess.TimeoutExpired(["hc"], 1)):
+            with self.assertRaises(comm.CommError) as error:
+                comm.comm_hc._hc(["get", "t2"], HC_SCOPE)
         self.assertIsNone(error.exception.source_code)
 
     def test_notify_explicit_recipient_literal_payload_and_successful_dedup(self):
@@ -257,6 +414,17 @@ class CommunicationTests(unittest.TestCase):
                                       ["agent", "prompt", "w1:p2", f"{file.resolve()} ready"],
                                       ["agent", "prompt", "w2:p9", f"evidence C44-1 in {file.resolve()}"],
                                       ["agent", "prompt", "w2:p9", f"evidence C44-2 in {file.resolve()}"]])
+
+            claude = {**NATIVE, "status": {"app": "claude-code", "state": "idle"}}
+            with patch.object(comm, "temp_root", return_value=root), \
+                    patch.dict(os.environ, {"HC_SOCKET": "/wrong.sock"}), \
+                    patch.object(comm.comm_hc.subprocess, "run", side_effect=lambda argv, **kw:
+                        Mock(returncode=0, stdout=json.dumps(claude if argv[1] == "get" else {}))) as run:
+                self.assertEqual(comm.notify(HC_TARGET, str(file))["result"], "SENT")
+                self.assertEqual(comm.notify(HC_TARGET, str(file))["result"], "ALREADY_SENT")
+            prompts = [c for c in run.call_args_list if c.args[0][1] == "send"]
+            self.assertEqual([c.args[0] for c in prompts], [["hc", "send", "--json", "--", "t2", f"{file.resolve()} ready"]])
+            self.assertTrue(all(c.kwargs["env"]["HC_SOCKET"] == HC_SCOPE for c in run.call_args_list))
 
     def test_blocked_notify_has_no_receipt_or_raw_input(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -357,6 +525,23 @@ class CommunicationTests(unittest.TestCase):
                 self.assertEqual(comm.send(TARGET, str(source), str(answer), 4, 1)["result"], "STOPPED")
                 self.assertEqual(api.call_count, 1)
 
+            for outcome in ("native timeout", "draft hold", "ambiguous"):
+                def hc_send(cmd, *a, **kw):
+                    if cmd[0] == "send":
+                        self.assertIsNone(kw["timeout"])
+                        self.assertEqual(cmd[1:4], ["--wait", "--timeout", "4"])
+                        if outcome == "draft hold":
+                            fake.sleep(61)  # Native draft hold precedes the post-delivery cap.
+                        if outcome == "ambiguous":
+                            raise comm.CommError("local subprocess timeout")
+                        answer.write_text("new answer")
+                        return {"wait": {"reason": "timeout"}}
+                    return {**NATIVE, "status": {"app": "codex", "state": "idle"}}
+                with patch.object(comm.comm_hc, "_hc", side_effect=hc_send) as hc, clock() as fake:
+                    result = comm.send(HC_TARGET, str(source), str(answer), 4, 1)["result"]
+                self.assertEqual(result, {"native timeout": "READY", "draft hold": "TIMEOUT", "ambiguous": "STOPPED"}[outcome])
+                self.assertEqual(sum(c.args[0][0] == "send" for c in hc.call_args_list), 1)
+
     def test_wrapped_submitted_inputs_exclude_composer_and_assistant_text(self):
         scripts = Path(__file__).parent
         spec = importlib.util.spec_from_file_location("live_comm", scripts / "live_comm.py")
@@ -380,18 +565,32 @@ class CommunicationTests(unittest.TestCase):
         folder, claim = "comm-live-y19bbpnl", "comm-live-y19bbpnl-A"
         for banner in (folder, "comm-live-\n  y19bbpnl"):
             with self.subTest(banner=banner):
-                fresh = f"Claude Code ~/…/{banner}\n\n❯ /clear\n\n❯ /context\n  ⎿ Context Usage\n"
+                fresh = f" ▐▛███▛█   Claude Code v2.1.326\n▝▜██████▀  Haiku 5.5\n ▝▝   ▝▝   ~/…/{banner}\n\n❯ /clear\n\n❯ /context\n  ⎿ Context Usage\n"
                 self.assertTrue(live.handoff_complete(fresh, claim))
+                self.assertTrue(live.handoff_complete(fresh.replace("Context Usage", "Context\n  Usage"), claim))
                 for old in (claim, "comm-live-\n  y19bbpnl-A"):
-                    self.assertFalse(live.handoff_complete(f"⏺ {old}\n\n" + fresh, claim))
+                    self.assertTrue(live.handoff_complete(f"⏺ {old}\n\n" + fresh, claim))
+                    self.assertFalse(live.handoff_complete(fresh.replace("❯ /clear", f"⏺ {old}\n\n❯ /clear"), claim))
                 self.assertFalse(live.handoff_complete(fresh.replace("Context Usage", ""), claim))
                 self.assertFalse(live.handoff_complete(fresh.replace("❯ /context", "❯ other"), claim))
+                self.assertFalse(live.handoff_complete(fresh.replace("❯ /clear", "❯ other\n\n❯ /clear"), claim))
+
+        archived = fresh.replace("❯ /clear", f"⏺ {claim}\n\n❯ /clear") + submitted + fresh
+        self.assertFalse(live.handoff_complete(submitted + fresh.replace("▐▛███▛█", ""), claim))
+        with patch.object(comm, "inspect", return_value={"status": "idle", "screen": archived}) as inspect:
+            run = live.Run()
+            record = run.until(HC_TARGET, lambda r: live.handoff_complete(live.screen_text(r), claim))
+            inspect.assert_called_once_with(HC_TARGET, lines=1000)
+            self.assertEqual(record["screen"], archived)
 
     def test_bad_inputs_and_documented_exit_codes(self):
         for address, code in (("broken", 2), ("herdr:@@@@", 2), ("hc:payload", 3)):
             with self.subTest(address=address), self.assertRaises(comm.CommError) as error:
                 comm._endpoint(address)
             self.assertEqual(error.exception.code, code)
+        with self.assertRaises(comm.CommError) as error:
+            comm.inspect("hc:@@@@")
+        self.assertEqual(error.exception.code, 2)
         with patch("sys.stderr", new_callable=io.StringIO):
             with self.assertRaises(SystemExit) as error:
                 comm.main(["wait", "--to", TARGET, "--timeout", "0"])

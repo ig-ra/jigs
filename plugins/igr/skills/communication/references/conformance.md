@@ -1,11 +1,11 @@
 # Communication conformance
 
 Run optionally: `python3 plugins/igr/skills/communication/scripts/live_comm.py herdr`.
-Another backend (hc, IGR-45) runs the same 12 cases unchanged: add it to the runner's entry check, support Python `reserve`/`start` (kind, model, effort, launch args) in its comm module, then run `live_comm.py hc`. Pass: exit 0, every selected item PASS, no leftovers.
+Inside hc, use `python3 plugins/igr/skills/communication/scripts/live_comm.py hc` for the same 12 verdicts: items 13/22 count history; item 15 scopes its order, native-panel and sentinel checks after the last native Claude logo/version banner when present. Pass: exit 0, every selected item PASS, no leftovers.
 The live label check leaves an initially empty or numerically labelled caller tab labelled 47.
 Cheap Luna/Haiku, owned trusted-jigs folder, direct public comm; no ticket/Linear/Git fixture, watcher, plugin or transcript. No CI.
 Only owned panes/files cleaned; unidentified same-folder panes are reported, never adopted. Leftovers fail and retain the folder. Startup/permission prompts stop; never answer or learn them.
-Inventory: **12 LIVE / 11 UNIT / 17 SKIP**. Print LIVE verdicts only; empty selection, selected missing/failure evidence and cleanup leftovers exit nonzero. UNIT/SKIP stay documented here.
+Inventory: **12 LIVE / 12 UNIT / 16 SKIP**. Print LIVE verdicts only; empty selection, selected missing/failure evidence and cleanup leftovers exit nonzero. UNIT/SKIP stay documented here.
 Time, requested aliases and raw startup snapshots are output, not verdict cases or model-availability gates. Label output gaps honestly; never invent model identities or expand permissions for missing evidence. Flow criteria live in IGR-37; this table keeps labels/pointers only.
 
 | Item | Mark | S-ids | Case and pass rule |
@@ -13,7 +13,7 @@ Time, requested aliases and raw startup snapshots are output, not verdict cases 
 | 1 | LIVE | S02 | self: actual controller caller address, current in list, independent of focus. |
 | 2 | LIVE | S06 S07 | Public label names an owned agent, reflected by list/inspect; numeric/human tab branches and refused rename retain existing UNIT coverage. |
 | 3 | LIVE | S08–S10 | Owned name/kind/cwd agree; caller/shell records correct. Status/nullable session stay observations, not cross-sample assertions; fresh metadata retains UNIT coverage. |
-| 4 | UNIT | S11 | Outside Herdr list empty and tk skips pane checks; broken Herdr errors. |
+| 4 | UNIT | S11 | Outside both backends list empty and tk skips pane checks; broken declared backend errors. |
 | 5 | UNIT | S01 | Existing real-CLI input test: wrong backend exits 2 before folder/pane creation. Guard stays; no live child self-invocation. |
 | 6 | LIVE | S16–S18 | Public CLI spawn requests default right placement and creates an owned Codex at the requested cwd; probe closed without a prompt. Cheap worker uses trimmed Python start. Right/down request mapping and visual layout are UNIT. |
 | 7 | UNIT | S19–S22 | Startup dialog retains worker/address; inspect sees it; authorized answer clears it; wait observes only. |
@@ -45,8 +45,8 @@ Time, requested aliases and raw startup snapshots are output, not verdict cases 
 | 33 | SKIP | S84 | Retired ticket fixture; cleanup infrastructure follows header policy. Ticket finish: IGR-37. |
 | 34 | SKIP | S86 | Timing/model output infrastructure; see header policy. |
 | 35 | SKIP | S04 | Moved pane retains address. |
-| 36 | UNIT | S23 | Shared start retries only native agent_pane_busy in the same pane for up to 10 seconds; expiry retains native error. Refusal observed live in run 3 before the fix; retry not observed live since; race cannot be triggered on demand. |
+| 36 | UNIT | S23 | Herdr start retries only native agent_pane_busy in the same pane for up to 10 seconds; expiry retains native error. Refusal observed live in run 3 before the fix; retry not observed live since; race cannot be triggered on demand. |
 | 37 | SKIP | S67 | Explicit Codex conversation resume is not exercised here; IGR-37 recovery when needed. |
-| 38 | SKIP | S52 | hc draft guard belongs to IGR-45. |
+| 38 | UNIT | S52 | hc native draft hold precedes the capped post-delivery wait; no local delivery deadline or automatic resubmission. |
 | 39 | SKIP | S89 S90 | tk go and actual ticket lifecycle belong to IGR-37; external writes/CI/hooks/igr:workflow are not backend conformance cases. |
 | 40 | UNIT | S78–S80 | Malformed addresses/arguments and all documented exit codes. |
